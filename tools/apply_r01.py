@@ -26,6 +26,6 @@ p.write_text(s.replace(anchor, replacement))
 # Older MinGW headers omit the zero-valued PathCch flag.
 p = Path("libs/vkd3d-common/platform.c")
 s = p.read_text()
-if s.count("PATHCCH_NONE") != 1:
+if s.count("PATHCCH_NONE") != 4:
     raise SystemExit("PATHCCH_NONE anchor missing or ambiguous")
 p.write_text(s.replace("PATHCCH_NONE", "0"))
