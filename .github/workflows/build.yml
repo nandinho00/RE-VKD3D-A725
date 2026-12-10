@@ -24,22 +24,22 @@ jobs:
         run: |
           cd upstream
           for arch in 64 32; do
-            meson setup "build-$arch" --cross-file "build-win$arch.txt" --buildtype release -Denable_trace=true -Denable_tests=false -Denable_extras=false
+            meson setup "build-$arch" --cross-file "build-win$arch.txt" --buildtype release -Denable_trace=true -Denable_descriptor_qa=true -Denable_tests=false -Denable_extras=false
             ninja -C "build-$arch"
           done
       - name: Package WCP
         run: |
           python3 tools/package.py
-          tar --zstd -cf RE9-VKD3D-R09.wcp -C package profile.json system32 syswow64
-          tar -tf RE9-VKD3D-R09.wcp
-          git -C upstream diff > R09-source.patch
+          tar --zstd -cf RE9-VKD3D-R10.wcp -C package profile.json system32 syswow64
+          tar -tf RE9-VKD3D-R10.wcp
+          git -C upstream diff > R10-source.patch
           mkdir licenses
           find upstream -maxdepth 1 -type f \( -iname '*license*' -o -iname 'copying*' \) -exec cp {} licenses/ \;
       - uses: actions/upload-artifact@v4
         with:
-          name: RE9-VKD3D-R09
+          name: RE9-VKD3D-R10
           path: |
-            RE9-VKD3D-R09.wcp
-            R09-source.patch
+            RE9-VKD3D-R10.wcp
+            R10-source.patch
             licenses/
           if-no-files-found: error
