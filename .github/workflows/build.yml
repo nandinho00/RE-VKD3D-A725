@@ -1,0 +1,45 @@
+name: Build RE9 VKD3D
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 mingw-w64-tools meson ninja-build glslang-tools zstd python3
+      - name: Fetch pinned upstream
+        run: |
+          git clone https://github.com/HansKristian-Work/vkd3d-proton.git upstream
+          cd upstream
+          git checkout 91320c71a02fcd8852d427c73c8e7cd2351cdb14
+          git submodule update --init --recursive
+          python3 ../tools/apply_r01.py
+      - name: Build DLLs
+        run: |
+          cd upstream
+          for arch in 64 32; do
+            meson setup "build-$arch" --cross-file "build-win$arch.txt" --buildtype release -Denable_tests=false -Denable_extras=false
+            ninja -C "build-$arch"
+          done
+      - name: Package WCP
+        run: |
+          python3 tools/package.py
+          tar --zstd -cf RE9-VKD3D-R01.wcp -C package profile.json system32 syswow64
+          tar -tf RE9-VKD3D-R01.wcp
+          git -C upstream diff > R01-source.patch
+          mkdir licenses
+          find upstream -maxdepth 1 -type f \( -iname '*license*' -o -iname 'copying*' \) -exec cp {} licenses/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RE9-VKD3D-R01
+          path: |
+            RE9-VKD3D-R01.wcp
+            R01-source.patch
+            licenses/
+          if-no-files-found: error
