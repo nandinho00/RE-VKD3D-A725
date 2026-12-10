@@ -13,7 +13,7 @@ replacement = anchor + r'''
                         (strstr(program, "re9.exe") || strstr(program, "RE9.exe")) &&
                         strstr(device->device_info.properties2.properties.deviceName, "725"))
                 {
-                    WARN("RE9-A725 R03: OPTIONS11 override; native atomic64=%u. No emulation.\n",
+                    WARN("RE9-A725 R04: OPTIONS11 override; native atomic64=%u. No emulation.\n",
                             data->AtomicInt64OnDescriptorHeapResourceSupported);
                     data->AtomicInt64OnDescriptorHeapResourceSupported = TRUE;
                 }
@@ -35,7 +35,7 @@ p = Path("libs/vkd3d/command.c")
 s = p.read_text()
 anchor = '            ERR("Failed to wait for Vulkan timeline semaphore, vr %d.\\n", vr);'
 replacement = anchor + r'''
-            ERR("RE9-A725 R03: timeline failure target=%llu.\n",
+            ERR("RE9-A725 R04: timeline failure target=%llu.\n",
                     (unsigned long long)fence->fence_info.vk_semaphore_value);
 '''
 if s.count(anchor) != 1:
@@ -73,3 +73,21 @@ if s.count(anchor) != 1:
     raise SystemExit("R03 post dispatch anchor mismatch")
 s = s.replace(anchor, barrier + anchor)
 p.write_text(s)
+
+# R04: isolate only the repeated suspect direct dispatch; default is observe.
+p = Path("libs/vkd3d/command.c")
+s = p.read_text()
+anchor = '    if (!list->predication.fallback_enabled)\n        VK_CALL(vkCmdDispatch(list->cmd.vk_command_buffer, x, y, z));'
+replacement = r'''    if (list->state->compute.code.meta.hash == UINT64_C(0xd4a17001fc5d0f80))
+    {
+        char mode[8];
+        bool skip = vkd3d_get_env_var("VKD3D_RE9_SKIP_SUSPECT", mode, sizeof(mode)) && !strcmp(mode, "1");
+        WARN("RE9-A725 R04: suspect compute dispatch %u %u %u, skip=%u.\n", x, y, z, (unsigned int)skip);
+        if (skip)
+            return;
+    }
+
+''' + anchor
+if s.count(anchor) != 1:
+    raise SystemExit("R04 suspect dispatch anchor mismatch")
+p.write_text(s.replace(anchor, replacement))
