@@ -13,7 +13,7 @@ replacement = anchor + r'''
                         (strstr(program, "re9.exe") || strstr(program, "RE9.exe")) &&
                         strstr(device->device_info.properties2.properties.deviceName, "725"))
                 {
-                    WARN("RE9-A725 R05: OPTIONS11 override; native atomic64=%u. No emulation.\n",
+                    WARN("RE9-A725 R06: OPTIONS11 override; native atomic64=%u. No emulation.\n",
                             data->AtomicInt64OnDescriptorHeapResourceSupported);
                     data->AtomicInt64OnDescriptorHeapResourceSupported = TRUE;
                 }
@@ -35,7 +35,7 @@ p = Path("libs/vkd3d/command.c")
 s = p.read_text()
 anchor = '            ERR("Failed to wait for Vulkan timeline semaphore, vr %d.\\n", vr);'
 replacement = anchor + r'''
-            ERR("RE9-A725 R05: timeline failure target=%llu.\n",
+            ERR("RE9-A725 R06: timeline failure target=%llu.\n",
                     (unsigned long long)fence->fence_info.vk_semaphore_value);
 '''
 if s.count(anchor) != 1:
@@ -85,7 +85,7 @@ replacement = r'''    if (list->state->compute.code.meta.hash == UINT64_C(0xd4a1
         const char *key = list->state->compute.code.meta.hash == UINT64_C(0xd4a17001fc5d0f80) ?
                 "VKD3D_RE9_SKIP_SUSPECT" : "VKD3D_RE9_SKIP_SUSPECT2";
         bool skip = vkd3d_get_env_var(key, mode, sizeof(mode)) && !strcmp(mode, "1");
-        ERR("RE9-A725 R05: suspect %s dispatch %u %u %u, skip=%u.\n", key, x, y, z, (unsigned int)skip);
+        ERR("RE9-A725 R06: suspect %s dispatch %u %u %u, skip=%u.\n", key, x, y, z, (unsigned int)skip);
         if (skip)
             return;
     }
@@ -93,4 +93,35 @@ replacement = r'''    if (list->state->compute.code.meta.hash == UINT64_C(0xd4a1
 ''' + anchor
 if s.count(anchor) != 1:
     raise SystemExit("R04 suspect dispatch anchor mismatch")
+p.write_text(s.replace(anchor, replacement))
+
+# R06: request the smallest legal subgroup only for the two suspect shaders.
+p = Path("libs/vkd3d/state.c")
+s = p.read_text()
+anchor = "            required_subgroup_size_info->requiredSubgroupSize = subgroup_size_alignment;"
+replacement = r'''            {
+                char mode[8];
+                if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
+                        (spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
+                         spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782)) &&
+                        strstr(device->device_info.properties2.properties.deviceName, "725") &&
+                        vkd3d_get_env_var("VKD3D_RE9_SUBGROUP_MIN", mode, sizeof(mode)) &&
+                        !strcmp(mode, "1"))
+                {
+                    uint32_t candidate = device->d3d12_caps.options1.WaveLaneCountMin;
+                    if (candidate && d3d12_device_supports_required_subgroup_size_for_stage(device, stage) &&
+                            (!spirv_code->meta.cs_wave_size_min || candidate >= spirv_code->meta.cs_wave_size_min) &&
+                            (!spirv_code->meta.cs_wave_size_max || candidate <= spirv_code->meta.cs_wave_size_max))
+                    {
+                        subgroup_size_alignment = candidate;
+                        override_subgroup_size = true;
+                        ERR("RE9-A725 R06: suspect subgroup override=%u.\\n", candidate);
+                    }
+                    else
+                        ERR("RE9-A725 R06: subgroup override unavailable; min=%u.\\n", candidate);
+                }
+            }
+''' + anchor
+if s.count(anchor) != 1:
+    raise SystemExit("R06 subgroup anchor mismatch")
 p.write_text(s.replace(anchor, replacement))
