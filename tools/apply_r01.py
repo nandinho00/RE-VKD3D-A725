@@ -29,3 +29,15 @@ s = p.read_text()
 if s.count("PATHCCH_NONE") != 4:
     raise SystemExit("PATHCCH_NONE anchor missing or ambiguous")
 p.write_text(s.replace("PATHCCH_NONE", "0"))
+
+# R02: retain original submission behavior; expose the first failed fence.
+p = Path("libs/vkd3d/command.c")
+s = p.read_text()
+anchor = '            ERR("Failed to wait for Vulkan timeline semaphore, vr %d.\\n", vr);'
+replacement = anchor + r'''
+            ERR("RE9-A725 R02: timeline failure target=%llu.\n",
+                    (unsigned long long)fence->fence_info.vk_semaphore_value);
+'''
+if s.count(anchor) != 1:
+    raise SystemExit("R02 timeline anchor mismatch")
+p.write_text(s.replace(anchor, replacement))
