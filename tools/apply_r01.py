@@ -13,7 +13,7 @@ replacement = anchor + r'''
                         (strstr(program, "re9.exe") || strstr(program, "RE9.exe")) &&
                         strstr(device->device_info.properties2.properties.deviceName, "725"))
                 {
-                    WARN("RE9-A725 R01: OPTIONS11 override; native atomic64=%u. No emulation.\\n",
+                    WARN("RE9-A725 R01: OPTIONS11 override; native atomic64=%u. No emulation.\n",
                             data->AtomicInt64OnDescriptorHeapResourceSupported);
                     data->AtomicInt64OnDescriptorHeapResourceSupported = TRUE;
                 }
@@ -22,3 +22,10 @@ replacement = anchor + r'''
 if s.count(anchor) != 1:
     raise SystemExit("OPTIONS11 anchor missing or ambiguous")
 p.write_text(s.replace(anchor, replacement))
+
+# Older MinGW headers omit the zero-valued PathCch flag.
+p = Path("libs/vkd3d-common/platform.c")
+s = p.read_text()
+if s.count("PATHCCH_NONE") != 1:
+    raise SystemExit("PATHCCH_NONE anchor missing or ambiguous")
+p.write_text(s.replace("PATHCCH_NONE", "0"))
