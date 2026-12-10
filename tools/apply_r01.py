@@ -13,7 +13,7 @@ replacement = anchor + r'''
                         (strstr(program, "re9.exe") || strstr(program, "RE9.exe")) &&
                         strstr(device->device_info.properties2.properties.deviceName, "725"))
                 {
-                    WARN("RE9-A725 R06: OPTIONS11 override; native atomic64=%u. No emulation.\n",
+                    WARN("RE9-A725 R07: OPTIONS11 override; native atomic64=%u. No emulation.\n",
                             data->AtomicInt64OnDescriptorHeapResourceSupported);
                     data->AtomicInt64OnDescriptorHeapResourceSupported = TRUE;
                 }
@@ -35,7 +35,7 @@ p = Path("libs/vkd3d/command.c")
 s = p.read_text()
 anchor = '            ERR("Failed to wait for Vulkan timeline semaphore, vr %d.\\n", vr);'
 replacement = anchor + r'''
-            ERR("RE9-A725 R06: timeline failure target=%llu.\n",
+            ERR("RE9-A725 R07: timeline failure target=%llu.\n",
                     (unsigned long long)fence->fence_info.vk_semaphore_value);
 '''
 if s.count(anchor) != 1:
@@ -85,7 +85,7 @@ replacement = r'''    if (list->state->compute.code.meta.hash == UINT64_C(0xd4a1
         const char *key = list->state->compute.code.meta.hash == UINT64_C(0xd4a17001fc5d0f80) ?
                 "VKD3D_RE9_SKIP_SUSPECT" : "VKD3D_RE9_SKIP_SUSPECT2";
         bool skip = vkd3d_get_env_var(key, mode, sizeof(mode)) && !strcmp(mode, "1");
-        ERR("RE9-A725 R06: suspect %s dispatch %u %u %u, skip=%u.\n", key, x, y, z, (unsigned int)skip);
+        ERR("RE9-A725 R07: suspect %s dispatch %u %u %u, skip=%u.\n", key, x, y, z, (unsigned int)skip);
         if (skip)
             return;
     }
@@ -115,13 +115,54 @@ replacement = r'''            {
                     {
                         subgroup_size_alignment = candidate;
                         override_subgroup_size = true;
-                        ERR("RE9-A725 R06: suspect subgroup override=%u.\\n", candidate);
+                        ERR("RE9-A725 R07: suspect subgroup override=%u.\n", candidate);
                     }
                     else
-                        ERR("RE9-A725 R06: subgroup override unavailable; min=%u.\\n", candidate);
+                        ERR("RE9-A725 R07: subgroup override unavailable; min=%u.\n", candidate);
                 }
             }
 ''' + anchor
 if s.count(anchor) != 1:
     raise SystemExit("R06 subgroup anchor mismatch")
 p.write_text(s.replace(anchor, replacement))
+
+# R07: log suspect pipeline metadata even when subgroup operations are not flagged.
+p = Path("libs/vkd3d/state.c")
+s = p.read_text()
+anchor = "    if (!d3d12_device_validate_shader_meta(device, &spirv_code->meta))"
+diagnostic = r'''    if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
+            (spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
+             spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782)))
+    {
+        ERR("RE9-A725 R07: pipeline hash=%016llx flags=%llx workgroup=%u,%u,%u device-wave=%u..%u shader-wave=%u..%u preferred=%u required-stage=%u spirv-size=%llu identifier-size=%u.\n",
+                (unsigned long long)spirv_code->meta.hash,
+                (unsigned long long)spirv_code->meta.flags,
+                spirv_code->meta.cs_workgroup_size[0], spirv_code->meta.cs_workgroup_size[1],
+                spirv_code->meta.cs_workgroup_size[2],
+                device->d3d12_caps.options1.WaveLaneCountMin,
+                device->d3d12_caps.options1.WaveLaneCountMax,
+                spirv_code->meta.cs_wave_size_min, spirv_code->meta.cs_wave_size_max,
+                spirv_code->meta.cs_wave_size_preferred,
+                (unsigned int)d3d12_device_supports_required_subgroup_size_for_stage(device, stage),
+                (unsigned long long)spirv_code->size,
+                identifier_create_info ? identifier_create_info->identifierSize : 0);
+    }
+
+'''
+if s.count(anchor) != 1:
+    raise SystemExit("R07 pipeline metadata anchor mismatch")
+s = s.replace(anchor, diagnostic + anchor)
+anchor = "    assert(state->root_signature->heap.mapping_info.pNext == NULL);"
+diagnostic = r'''    if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
+            (spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
+             spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782)))
+        ERR("RE9-A725 R07: pipeline final hash=%016llx flags=%x override=%u wave=%u.\n",
+                (unsigned long long)spirv_code->meta.hash, (unsigned int)stage_desc->flags,
+                (unsigned int)override_subgroup_size,
+                override_subgroup_size && required_subgroup_size_info ?
+                required_subgroup_size_info->requiredSubgroupSize : 0);
+
+'''
+if s.count(anchor) != 1:
+    raise SystemExit("R07 final pipeline anchor mismatch")
+p.write_text(s.replace(anchor, diagnostic + anchor))
