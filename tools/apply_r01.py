@@ -13,7 +13,7 @@ replacement = anchor + r'''
                         (strstr(program, "re9.exe") || strstr(program, "RE9.exe")) &&
                         strstr(device->device_info.properties2.properties.deviceName, "725"))
                 {
-                    WARN("RE9-A725 R11: OPTIONS11 override; native atomic64=%u. No emulation.\n",
+                    WARN("RE9-A725 R11.1: OPTIONS11 override; native atomic64=%u. No emulation.\n",
                             data->AtomicInt64OnDescriptorHeapResourceSupported);
                     data->AtomicInt64OnDescriptorHeapResourceSupported = TRUE;
                 }
@@ -35,7 +35,7 @@ p = Path("libs/vkd3d/command.c")
 s = p.read_text()
 anchor = '            ERR("Failed to wait for Vulkan timeline semaphore, vr %d.\\n", vr);'
 replacement = anchor + r'''
-            ERR("RE9-A725 R11: timeline failure target=%llu.\n",
+            ERR("RE9-A725 R11.1: timeline failure target=%llu.\n",
                     (unsigned long long)fence->fence_info.vk_semaphore_value);
 '''
 if s.count(anchor) != 1:
@@ -85,7 +85,7 @@ replacement = r'''    if (list->state->compute.code.meta.hash == UINT64_C(0xd4a1
         const char *key = list->state->compute.code.meta.hash == UINT64_C(0xd4a17001fc5d0f80) ?
                 "VKD3D_RE9_SKIP_SUSPECT" : "VKD3D_RE9_SKIP_SUSPECT2";
         bool skip = vkd3d_get_env_var(key, mode, sizeof(mode)) && !strcmp(mode, "1");
-        TRACE("RE9-A725 R11: suspect %s dispatch %u %u %u, skip=%u.\n", key, x, y, z, (unsigned int)skip);
+        TRACE("RE9-A725 R11.1: suspect %s dispatch %u %u %u, skip=%u.\n", key, x, y, z, (unsigned int)skip);
         if (skip)
             return;
     }
@@ -115,10 +115,10 @@ replacement = r'''            {
                     {
                         subgroup_size_alignment = candidate;
                         override_subgroup_size = true;
-                        ERR("RE9-A725 R11: suspect subgroup override=%u.\n", candidate);
+                        ERR("RE9-A725 R11.1: suspect subgroup override=%u.\n", candidate);
                     }
                     else
-                        ERR("RE9-A725 R11: subgroup override unavailable; min=%u.\n", candidate);
+                        ERR("RE9-A725 R11.1: subgroup override unavailable; min=%u.\n", candidate);
                 }
             }
 ''' + anchor
@@ -134,7 +134,7 @@ diagnostic = r'''    if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
             (spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
              spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782)))
     {
-        ERR("RE9-A725 R11: pipeline hash=%016llx flags=%llx workgroup=%u,%u,%u device-wave=%u..%u shader-wave=%u..%u preferred=%u required-stage=%u spirv-size=%llu identifier-size=%u.\n",
+        ERR("RE9-A725 R11.1: pipeline hash=%016llx flags=%llx workgroup=%u,%u,%u device-wave=%u..%u shader-wave=%u..%u preferred=%u required-stage=%u spirv-size=%llu identifier-size=%u.\n",
                 (unsigned long long)spirv_code->meta.hash,
                 (unsigned long long)spirv_code->meta.flags,
                 spirv_code->meta.cs_workgroup_size[0], spirv_code->meta.cs_workgroup_size[1],
@@ -156,7 +156,7 @@ anchor = "    assert(state->root_signature->heap.mapping_info.pNext == NULL);"
 diagnostic = r'''    if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
             (spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
              spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782)))
-        ERR("RE9-A725 R11: pipeline final hash=%016llx flags=%x override=%u wave=%u.\n",
+        ERR("RE9-A725 R11.1: pipeline final hash=%016llx flags=%x override=%u wave=%u.\n",
                 (unsigned long long)spirv_code->meta.hash, (unsigned int)stage_desc->flags,
                 (unsigned int)override_subgroup_size,
                 override_subgroup_size && required_subgroup_size_info ?
@@ -172,10 +172,8 @@ p = Path("libs/vkd3d/state.c")
 s = p.read_text()
 anchor = "    if (state->compute.identifier_create_info.identifierSize == 0)"
 replacement = r'''    {
-        char mode[8];
         if (code && code->pShaderBytecode && code->BytecodeLength &&
-                vkd3d_get_env_var("VKD3D_RE9_FRESH_SHADER", mode, sizeof(mode)) &&
-                !strcmp(mode, "1"))
+                1)
         {
             struct vkd3d_shader_code dxbc = {code->pShaderBytecode, code->BytecodeLength};
             vkd3d_shader_hash_t hash = vkd3d_shader_hash(&dxbc);
@@ -184,7 +182,7 @@ replacement = r'''    {
                     spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
                     spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782))
             {
-                ERR("RE9-A725 R11: fresh compile dxil=%016llx cached=%016llx identifier=%u.\n",
+                ERR("RE9-A725 R11.1: fresh compile dxil=%016llx cached=%016llx identifier=%u.\n",
                         (unsigned long long)hash, (unsigned long long)spirv_code->meta.hash,
                         state->compute.identifier_create_info.identifierSize);
                 state->compute.identifier_create_info.identifierSize = 0;
@@ -223,7 +221,7 @@ replacement = anchor + r'''
                 re9_quirks.global_quirks |= VKD3D_SHADER_QUIRK_CLAMP_WAVE_SIZE_TO_THREAD_GROUP32 |
                         VKD3D_SHADER_QUIRK_ENABLE_FAIR_SCHEDULING;
                 compile_args.quirks = &re9_quirks;
-                ERR("RE9-A725 R11: explicit translator quirks hash=%016llx mask=%llx.\n",
+                ERR("RE9-A725 R11.1: explicit translator quirks hash=%016llx mask=%llx.\n",
                         (unsigned long long)hash, (unsigned long long)re9_quirks.global_quirks);
             }
         }
@@ -241,21 +239,18 @@ if s.count(anchor) != 1:
     raise SystemExit("R11 compile anchor mismatch")
 block = r'''
         {
-            char mode[8];
             vkd3d_shader_hash_t hash = vkd3d_shader_hash(&dxbc);
             if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
                     (hash == UINT64_C(0xd4a17001fc5d0f80) ||
                      hash == UINT64_C(0xb677d48c0873c782)) &&
-                    strstr(device->device_info.properties2.properties.deviceName, "725") &&
-                    vkd3d_get_env_var("VKD3D_RE9_SHADER_MEMORY", mode, sizeof(mode)) &&
-                    !strcmp(mode, "1"))
+                    1)
             {
                 re9_quirks = *compile_args.quirks;
                 re9_quirks.global_quirks |= VKD3D_SHADER_QUIRK_FORCE_TGSM_BARRIERS |
                         VKD3D_SHADER_QUIRK_FORCE_DEVICE_MEMORY_BARRIER_THREAD_GROUP_COHERENCY |
                         VKD3D_SHADER_QUIRK_PROMOTE_GROUP_TO_DEVICE_MEMORY_BARRIER;
                 compile_args.quirks = &re9_quirks;
-                WARN("RE9-A725 R11: targeted memory quirks hash=%016llx.\n",
+                ERR("RE9-A725 R11.1: targeted memory quirks hash=%016llx.\n",
                         (unsigned long long)hash);
             }
         }

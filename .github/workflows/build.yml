@@ -30,16 +30,16 @@ jobs:
       - name: Package WCP
         run: |
           python3 tools/package.py
-          tar --zstd -cf RE9-VKD3D-R11.wcp -C package profile.json system32 syswow64
-          tar -tf RE9-VKD3D-R11.wcp
-          git -C upstream diff > R11-source.patch
+          tar --zstd -cf RE9-VKD3D-R11.1.wcp -C package profile.json system32 syswow64
+          tar -tf RE9-VKD3D-R11.1.wcp
+          git -C upstream diff > R11.1-source.patch
           mkdir licenses
           find upstream -maxdepth 1 -type f \( -iname '*license*' -o -iname 'copying*' \) -exec cp {} licenses/ \;
       - uses: actions/upload-artifact@v4
         with:
-          name: RE9-VKD3D-R11
+          name: RE9-VKD3D-R11.1
           path: |
-            RE9-VKD3D-R11.wcp
-            R11-source.patch
+            RE9-VKD3D-R11.1.wcp
+            R11.1-source.patch
             licenses/
           if-no-files-found: error
