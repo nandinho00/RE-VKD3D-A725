@@ -13,7 +13,7 @@ replacement = anchor + r'''
                         (strstr(program, "re9.exe") || strstr(program, "RE9.exe")) &&
                         strstr(device->device_info.properties2.properties.deviceName, "725"))
                 {
-                    WARN("RE9-A725 R12: OPTIONS11 override; native atomic64=%u. No emulation.\n",
+                    WARN("RE9-A725 R13: OPTIONS11 override; native atomic64=%u. No emulation.\n",
                             data->AtomicInt64OnDescriptorHeapResourceSupported);
                     data->AtomicInt64OnDescriptorHeapResourceSupported = TRUE;
                 }
@@ -35,7 +35,7 @@ p = Path("libs/vkd3d/command.c")
 s = p.read_text()
 anchor = '            ERR("Failed to wait for Vulkan timeline semaphore, vr %d.\\n", vr);'
 replacement = anchor + r'''
-            ERR("RE9-A725 R12: timeline failure target=%llu.\n",
+            ERR("RE9-A725 R13: timeline failure target=%llu.\n",
                     (unsigned long long)fence->fence_info.vk_semaphore_value);
 '''
 if s.count(anchor) != 1:
@@ -85,7 +85,7 @@ replacement = r'''    if (list->state->compute.code.meta.hash == UINT64_C(0xd4a1
         const char *key = list->state->compute.code.meta.hash == UINT64_C(0xd4a17001fc5d0f80) ?
                 "VKD3D_RE9_SKIP_SUSPECT" : "VKD3D_RE9_SKIP_SUSPECT2";
         bool skip = vkd3d_get_env_var(key, mode, sizeof(mode)) && !strcmp(mode, "1");
-        TRACE("RE9-A725 R12: suspect %s dispatch %u %u %u, skip=%u.\n", key, x, y, z, (unsigned int)skip);
+        TRACE("RE9-A725 R13: suspect %s dispatch %u %u %u, skip=%u.\n", key, x, y, z, (unsigned int)skip);
         if (skip)
             return;
     }
@@ -115,10 +115,10 @@ replacement = r'''            {
                     {
                         subgroup_size_alignment = candidate;
                         override_subgroup_size = true;
-                        ERR("RE9-A725 R12: suspect subgroup override=%u.\n", candidate);
+                        ERR("RE9-A725 R13: suspect subgroup override=%u.\n", candidate);
                     }
                     else
-                        ERR("RE9-A725 R12: subgroup override unavailable; min=%u.\n", candidate);
+                        ERR("RE9-A725 R13: subgroup override unavailable; min=%u.\n", candidate);
                 }
             }
 ''' + anchor
@@ -134,7 +134,7 @@ diagnostic = r'''    if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
             (spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
              spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782)))
     {
-        ERR("RE9-A725 R12: pipeline hash=%016llx flags=%llx workgroup=%u,%u,%u device-wave=%u..%u shader-wave=%u..%u preferred=%u required-stage=%u spirv-size=%llu identifier-size=%u.\n",
+        ERR("RE9-A725 R13: pipeline hash=%016llx flags=%llx workgroup=%u,%u,%u device-wave=%u..%u shader-wave=%u..%u preferred=%u required-stage=%u spirv-size=%llu identifier-size=%u.\n",
                 (unsigned long long)spirv_code->meta.hash,
                 (unsigned long long)spirv_code->meta.flags,
                 spirv_code->meta.cs_workgroup_size[0], spirv_code->meta.cs_workgroup_size[1],
@@ -156,7 +156,7 @@ anchor = "    assert(state->root_signature->heap.mapping_info.pNext == NULL);"
 diagnostic = r'''    if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
             (spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
              spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782)))
-        ERR("RE9-A725 R12: pipeline final hash=%016llx flags=%x override=%u wave=%u.\n",
+        ERR("RE9-A725 R13: pipeline final hash=%016llx flags=%x override=%u wave=%u.\n",
                 (unsigned long long)spirv_code->meta.hash, (unsigned int)stage_desc->flags,
                 (unsigned int)override_subgroup_size,
                 override_subgroup_size && required_subgroup_size_info ?
@@ -182,7 +182,7 @@ replacement = r'''    {
                     spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
                     spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782))
             {
-                ERR("RE9-A725 R12: fresh compile dxil=%016llx cached=%016llx identifier=%u.\n",
+                ERR("RE9-A725 R13: fresh compile dxil=%016llx cached=%016llx identifier=%u.\n",
                         (unsigned long long)hash, (unsigned long long)spirv_code->meta.hash,
                         state->compute.identifier_create_info.identifierSize);
                 state->compute.identifier_create_info.identifierSize = 0;
@@ -221,7 +221,7 @@ replacement = anchor + r'''
                 re9_quirks.global_quirks |= VKD3D_SHADER_QUIRK_CLAMP_WAVE_SIZE_TO_THREAD_GROUP32 |
                         VKD3D_SHADER_QUIRK_ENABLE_FAIR_SCHEDULING;
                 compile_args.quirks = &re9_quirks;
-                ERR("RE9-A725 R12: explicit translator quirks hash=%016llx mask=%llx.\n",
+                ERR("RE9-A725 R13: explicit translator quirks hash=%016llx mask=%llx.\n",
                         (unsigned long long)hash, (unsigned long long)re9_quirks.global_quirks);
             }
         }
@@ -231,27 +231,92 @@ if s.count(anchor) != 1:
 p.write_text(s.replace(anchor, replacement))
 
 
-# R11: apply existing memory-model translator quirks only to the suspect shaders.
+
+# R13: rewrite only relaxed 32-bit CAS memory semantics in the two known modules.
 p = Path("libs/vkd3d/state.c")
 s = p.read_text()
-anchor = "        d3d12_pipeline_state_init_compile_arguments(state, device, stage, &compile_args);"
-if s.count(anchor) != 1:
-    raise SystemExit("R11 compile anchor mismatch")
-block = r'''
+anchor = "static HRESULT vkd3d_compile_shader_stage("
+helper = r'''
+static void re9_r13_atomic_memory(struct vkd3d_shader_code *code)
+{
+    uint32_t *words = (uint32_t *)code->code;
+    size_t n = code->size / sizeof(uint32_t), i, first_function = 0;
+    uint32_t zero = 0, scope = 0, type = 0, success = 0, failure = 0;
+    unsigned int count = 0;
+    uint32_t *out;
+    if (!words || n < 5 || words[0] != 0x07230203 ||
+            (code->meta.hash != UINT64_C(0xd4a17001fc5d0f80) &&
+             code->meta.hash != UINT64_C(0xb677d48c0873c782)))
+        return;
+    for (i = 5; i < n; )
+    {
+        uint32_t wc = words[i] >> 16, op = words[i] & 0xffff;
+        if (!wc || wc > n - i) return;
+        if (op == 230 && wc == 9)
         {
-            vkd3d_shader_hash_t hash = vkd3d_shader_hash(&dxbc);
-            if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
-                    (hash == UINT64_C(0xd4a17001fc5d0f80) ||
-                     hash == UINT64_C(0xb677d48c0873c782)) &&
-                    1)
+            if (count && (zero != words[i+5] || scope != words[i+4] ||
+                    type != words[i+1])) return;
+            if (words[i+5] != words[i+6]) return;
+            zero = words[i+5]; scope = words[i+4]; type = words[i+1];
+            count++;
+        }
+        if (op == 54 && !first_function) first_function = i;
+        i += wc;
+    }
+    if (count != 2 || !first_function) return;
+    {
+        bool zero_ok = false, scope_ok = false, type_ok = false;
+        for (i = 5; i < first_function; i += words[i] >> 16)
+        {
+            uint32_t wc = words[i] >> 16, op = words[i] & 0xffff;
+            if (op == 21 && wc == 4 && words[i+1] == type && words[i+2] == 32)
+                type_ok = true;
+            if (op == 43 && wc == 4 && words[i+1] == type)
             {
-                re9_quirks = *compile_args.quirks;
-                re9_quirks.global_quirks |= VKD3D_SHADER_QUIRK_DISABLE_OPTIMIZATIONS;
-                compile_args.quirks = &re9_quirks;
-                ERR("RE9-A725 R12: targeted disable optimizations hash=%016llx.\n",
-                        (unsigned long long)hash);
+                if (words[i+2] == zero && words[i+3] == 0) zero_ok = true;
+                if (words[i+2] == scope && words[i+3] == 5) scope_ok = true;
             }
         }
+        if (!zero_ok || !scope_ok || !type_ok)
+        {
+            ERR("RE9-A725 R13: CAS contract mismatch.\n");
+            return;
+        }
+    }
+    out = vkd3d_malloc((n + 8) * sizeof(uint32_t));
+    if (!out) return;
+    memcpy(out, words, first_function * sizeof(uint32_t));
+    success = out[3]++;
+    failure = out[3]++;
+    out[first_function] = (4u << 16) | 43u;
+    out[first_function+1] = type;
+    out[first_function+2] = success;
+    out[first_function+3] = 0x48; /* AcquireRelease | UniformMemory */
+    out[first_function+4] = (4u << 16) | 43u;
+    out[first_function+5] = type;
+    out[first_function+6] = failure;
+    out[first_function+7] = 0x42; /* Acquire | UniformMemory */
+    memcpy(out + first_function + 8, words + first_function,
+            (n - first_function) * sizeof(uint32_t));
+    for (i = first_function + 8; i < n + 8; i += out[i] >> 16)
+        if ((out[i] & 0xffff) == 230 && (out[i] >> 16) == 9)
+        {
+            out[i+5] = success;
+            out[i+6] = failure;
+        }
+    vkd3d_free(words);
+    code->code = out;
+    code->size = (n + 8) * sizeof(uint32_t);
+    ERR("RE9-A725 R13: strengthened CAS hash=%016llx count=%u.\n",
+            (unsigned long long)code->meta.hash, count);
+}
+
 '''
-s = s.replace(anchor, anchor + block)
+if s.count(anchor) != 1:
+    raise SystemExit("R13 helper anchor mismatch")
+s = s.replace(anchor, helper + anchor)
+anchor = '        TRACE("Called vkd3d_shader_compile_dxbc.\\n");'
+if s.count(anchor) != 1:
+    raise SystemExit("R13 compile anchor mismatch")
+s = s.replace(anchor, '        re9_r13_atomic_memory(spirv_code);\n' + anchor)
 p.write_text(s)
