@@ -17,3 +17,6 @@ Para reproduzir exatamente G0, solicitar o commit ou diff completo contra 91320c
 ### Verificações deste checkpoint
 - Quatro DLLs locais compilaram a partir da árvore 91320c71 com os gitlinks pinados; confirmados PE32+/x64 e PE32/x86 e a interface de exportação de cada par. O arquivo de versão recebeu o fallback do commit porque o build local usou um git archive; não alterou lógica. Sem pacote funcional publicado ou execução de RE9.
 - Confirmação adicional no banco: PRAGMATA já recebe ASSUMES_STRICT_BYTE_ADDRESS_WRAP; re9.exe não recebe. Não extrapolar cobertura nem comportamento de geometria de um jogo para o outro.
+
+### Complemento: ID de compilação do G0
+As duas DLLs de núcleo declaram base 91320c71 nos marcadores do observador, mas carregam 5bfe93c e o x64 usa 5bfe93c6688569a na identificação da build/cache. O upstream gera esse identificador com git describe. Portanto a revisão **base** é identificada, mas HEAD exato das DLLs (e seu delta integral) ainda depende do commit/diff do autor. Os binários trazem a instrumentação de breadcrumbs; o controle limpo foi compilado sem trace, sem importar o observador. O patch Turnip recebido não contém código VKD3D nem altera essa conclusão.
