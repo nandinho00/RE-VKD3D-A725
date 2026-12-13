@@ -1,0 +1,224 @@
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index 124a1ca..a46469d 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -24,6 +24,7 @@
+ #include "vkd3d_rw_spinlock.h"
+ #include "vkd3d_timestamp_profiler.h"
+ #include <stdio.h>
++#include "umax01.h"
+ 
+ /* ID3D12RootSignature */
+ static HRESULT STDMETHODCALLTYPE d3d12_root_signature_QueryInterface(ID3D12RootSignature *iface,
+@@ -3174,7 +3175,7 @@ static HRESULT vkd3d_setup_shader_stage(struct d3d12_pipeline_state *state, stru
+         VkPipelineShaderStageCreateInfo *stage_desc, VkShaderStageFlagBits stage,
+         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo *required_subgroup_size_info,
+         VkPipelineShaderStageModuleIdentifierCreateInfoEXT *identifier_create_info,
+-        const struct vkd3d_shader_code *spirv_code)
++        const D3D12_SHADER_BYTECODE *source, const struct vkd3d_shader_code *spirv_code)
+ {
+     bool override_subgroup_size = false;
+ 
+@@ -3204,6 +3205,9 @@ static HRESULT vkd3d_setup_shader_stage(struct d3d12_pipeline_state *state, stru
+                 identifier_create_info ? identifier_create_info->identifierSize : 0);
+     }
+ 
++#ifdef _WIN32
++    umax_capture(state->root_signature, stage, source, spirv_code);
++#endif
+     if (!d3d12_device_validate_shader_meta(device, &spirv_code->meta))
+         return E_INVALIDARG;
+ 
+@@ -3620,7 +3624,7 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+             &pipeline_info.stage, VK_SHADER_STAGE_COMPUTE_BIT,
+             &required_subgroup_size_info,
+             &state->compute.identifier_create_info,
+-            spirv_code)))
++            code, spirv_code)))
+         return hr;
+ 
+     if (pipeline_info.stage.module != VK_NULL_HANDLE &&
+@@ -3719,7 +3723,7 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+         if (FAILED(hr = vkd3d_setup_shader_stage(state, device,
+                 &pipeline_info.stage, VK_SHADER_STAGE_COMPUTE_BIT,
+                 &required_subgroup_size_info, NULL,
+-                spirv_code)))
++                code, spirv_code)))
+             return hr;
+ 
+         /* When a shader module is specified, VkPipelineShaderStageModuleIdentifierCreateInfoEXT must have an
+@@ -5059,7 +5063,7 @@ static HRESULT d3d12_pipeline_state_graphics_create_shader_stages(
+                 &graphics->stages[i],
+                 graphics->cached_desc.bytecode_stages[i],
+                 NULL, &graphics->identifier_create_infos[i],
+-                &graphics->code[i])))
++                &graphics->cached_desc.bytecode[i], &graphics->code[i])))
+             return hr;
+     }
+ 
+diff --git a/libs/vkd3d/umax01.h b/libs/vkd3d/umax01.h
+new file mode 100644
+index 0000000..d3dfdd3
+--- /dev/null
++++ b/libs/vkd3d/umax01.h
+@@ -0,0 +1,160 @@
++/* RE9 selective pre-validation capture. No shader or pipeline edits. */
++#ifdef _WIN32
++#include "vkd3d_gs01.h"
++#include <wchar.h>
++
++static const uint64_t umax_targets[] = {
++    UINT64_C(0x2da56519650e5bc6), UINT64_C(0x07e43d096e42a457),
++    UINT64_C(0xa6abd6924b9550dc), UINT64_C(0x714a4b300eafeae8),
++    UINT64_C(0x0ba12036091e60e2), UINT64_C(0x1cdc3417fdb87b17),
++    UINT64_C(0x86b7ac3c3ba8ff47), UINT64_C(0x75815e8c51168802),
++};
++
++static WCHAR umax_dir[MAX_PATH];
++static bool umax_active;
++
++static void umax_init(void)
++{
++    WCHAR base[MAX_PATH], *slash;
++    FILETIME time;
++    unsigned int i;
++    DWORD n;
++    char env[8];
++
++    if (!vkd3d_get_env_var("VKD3D_RE9_UMAX01", env, sizeof(env)) || strcmp(env, "1"))
++        return;
++
++    GetSystemTimeAsFileTime(&time);
++    for (i = 0; i < 2; i++)
++    {
++        if (!i)
++            wcscpy(base, L"D:\\");
++        else
++        {
++            n = GetModuleFileNameW(NULL, base, MAX_PATH);
++            if (!n || n >= MAX_PATH || !(slash = wcsrchr(base, L'\\')))
++                break;
++            slash[1] = 0;
++        }
++        if (wcslen(base) > MAX_PATH - 80)
++            continue;
++        swprintf(umax_dir, MAX_PATH, L"%lsUMAX01-%08x%08x-%08x", base,
++                (unsigned)time.dwHighDateTime, (unsigned)time.dwLowDateTime, (unsigned)GetCurrentProcessId());
++        if (CreateDirectoryW(umax_dir, NULL))
++        {
++            umax_active = true;
++            ERR("UMAX01 active dir=%s filter=8 pre-validation.\n", debugstr_w(umax_dir));
++            return;
++        }
++        ERR("UMAX01 directory=%s error=%lu.\n", debugstr_w(umax_dir), (unsigned long)GetLastError());
++    }
++    ERR("UMAX01 disabled, no writable directory.\n");
++}
++
++static void umax_save(uint64_t hash, const WCHAR *ext, const void *data, size_t size)
++{
++    WCHAR path[MAX_PATH];
++    HANDLE file;
++    DWORD done = 0, error = 0;
++
++    swprintf(path, MAX_PATH, L"%ls\\%016llx.%ls", umax_dir, (unsigned long long)hash, ext);
++    file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
++    if (file == INVALID_HANDLE_VALUE)
++        error = GetLastError();
++    else
++    {
++        if (size > UINT32_MAX || !WriteFile(file, data, (DWORD)size, &done, NULL) || done != size)
++            error = ERROR_WRITE_FAULT;
++        if (!CloseHandle(file))
++            error = GetLastError();
++        if (error)
++            DeleteFileW(path);
++    }
++    ERR("UMAX01 file=%s bytes=%lu error=%lu.\n", debugstr_w(path), (unsigned long)done, (unsigned long)error);
++}
++
++/* Keep identifier-only hits separate so a later translation can still supply SPIR-V. */
++static void umax_capture(const struct d3d12_root_signature *root, VkShaderStageFlagBits stage,
++        const D3D12_SHADER_BYTECODE *src, const struct vkd3d_shader_code *spv)
++{
++    static pthread_once_t once = PTHREAD_ONCE_INIT;
++    static unsigned int dxil_seen[ARRAY_SIZE(umax_targets)], spv_seen[ARRAY_SIZE(umax_targets)];
++    static unsigned int id_seen[ARRAY_SIZE(umax_targets)];
++    const uint64_t hash = spv->meta.hash;
++    const uint32_t *words = spv->code;
++    size_t i, pos, count, n;
++    char *buf;
++    int len;
++
++    if (!vkd3d_gs01_re9)
++        return;
++    pthread_once(&once, umax_init);
++    if (!umax_active)
++        return;
++    for (i = 0; i < ARRAY_SIZE(umax_targets); i++)
++        if (hash == umax_targets[i])
++            break;
++    if (i == ARRAY_SIZE(umax_targets))
++        return;
++
++    if (src && src->pShaderBytecode && src->BytecodeLength && gs01_first(&dxil_seen[i]))
++    {
++        struct vkd3d_shader_code input = {src->pShaderBytecode, src->BytecodeLength};
++        if (vkd3d_shader_hash(&input) == hash)
++            umax_save(hash, L"dxil", input.code, input.size);
++        else
++            ERR("UMAX01 hash mismatch %016llx.\n", (unsigned long long)hash);
++    }
++    if (!words || !spv->size)
++    {
++        if (gs01_first(&id_seen[i]))
++            ERR("UMAX01 identifier-only %016llx stage=%x.\n", (unsigned long long)hash, (unsigned)stage);
++        return;
++    }
++    if (!gs01_first(&spv_seen[i]))
++        return;
++    umax_save(hash, L"spv", words, spv->size);
++
++    /* Bound temporary memory and text. Raw modules retain all instruction operands. */
++    if (!(buf = malloc(32768)))
++    {
++        ERR("UMAX01 metadata allocation failed.\n");
++        return;
++    }
++    n = snprintf(buf, 32768, "hash=%016llx pipeline=%s stage=0x%x flags=0x%llx workgroup=%u,%u,%u "
++            "spv_bytes=%llu root_bindings=%u\n", (unsigned long long)hash,
++            stage == VK_SHADER_STAGE_COMPUTE_BIT ? "compute" : "graphics", (unsigned)stage,
++            (unsigned long long)spv->meta.flags, spv->meta.cs_workgroup_size[0],
++            spv->meta.cs_workgroup_size[1], spv->meta.cs_workgroup_size[2],
++            (unsigned long long)spv->size, root->binding_count);
++    for (pos = 5; pos < spv->size / 4 && n < 32000; pos += count)
++    {
++        unsigned int op = words[pos] & 65535;
++        count = words[pos] >> 16;
++        if (!count || count > spv->size / 4 - pos)
++            break;
++        if ((op >= 227 && op <= 242) || op == 224 || op == 225 || op == 318 || op == 319)
++        {
++            len = snprintf(buf + n, 32768 - n, "word=%llu opcode=%u operands=%u\n",
++                    (unsigned long long)pos, op, (unsigned)(count - 1));
++            if (len > 0)
++                n += len;
++        }
++    }
++    for (i = 0; i < root->binding_count && n < 32000; i++)
++    {
++        const struct vkd3d_shader_resource_binding *b = &root->bindings[i];
++        len = snprintf(buf + n, 32768 - n, "type=%u space=%u reg=%u count=%u table=%u offset=%u "
++                "visibility=%u flags=0x%x set=%u binding=%u\n", (unsigned)b->type, b->register_space,
++                b->register_index, b->register_count, b->descriptor_table, b->descriptor_offset,
++                (unsigned)b->shader_visibility, b->flags, b->binding.set, b->binding.binding);
++        if (len > 0)
++            n += len;
++    }
++    if (n >= 32000 && n < 32740)
++        n += snprintf(buf + n, 32768 - n, "truncated=1\n");
++    if (n < 32768)
++        umax_save(hash, L"txt", buf, n);
++    free(buf);
++}
++#endif

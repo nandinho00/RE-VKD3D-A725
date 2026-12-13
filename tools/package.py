@@ -12,4 +12,4 @@ for arch, folder in [(64, "system32"), (32, "syswow64")]:
             raise SystemExit(f"Expected one {dll}: {matches}")
         shutil.copy2(matches[0], dst / dll)
         files.append({"source": f"{folder}/{dll}", "target": "$" + "{" + folder + "}/" + dll})
-(root / "profile.json").write_text(json.dumps({"type":"VKD3D","versionName":"RE9-A725-GS01.1","versionCode":10302,"description":"GS01.1 RE9 independent profile controls + NX02v1","files":files}, indent=2))
+(root / "profile.json").write_text(json.dumps({"type":"VKD3D","versionName":"RE9-A725-UMAX01","versionCode":10401,"description":"RE9 UMAX01 selective capture on GS01.1 + NX02v1","files":files}, indent=2))
