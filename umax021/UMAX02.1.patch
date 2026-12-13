@@ -1,0 +1,149 @@
+diff --git a/libs/vkd3d/cache.c b/libs/vkd3d/cache.c
+index 78851de..ef15f70 100644
+--- a/libs/vkd3d/cache.c
++++ b/libs/vkd3d/cache.c
+@@ -3275,7 +3275,7 @@ HRESULT vkd3d_pipeline_library_init_disk_cache(struct vkd3d_pipeline_library_dis
+     }
+     if (vkd3d_gs01_re9)
+     {
+-        vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), vkd3d_umax02 ? ".umax02-v1-" : ".gs011-");
++        vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), vkd3d_umax02 ? ".umax021-v2-" : ".gs011-");
+         vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), vkd3d_gs011_mode);
+     }
+     vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), ".cache");
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index bc3448f..9145be1 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -9393,6 +9393,8 @@ static void d3d12_command_list_check_compute_barrier(struct d3d12_command_list *
+             list->device, list->cmd.vk_command_buffer);
+ }
+ 
++#include "umax02_targets.h"
++
+ static void umax02_dependency(struct d3d12_command_list *list, bool publish)
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+@@ -9416,7 +9418,7 @@ static void umax02_dispatch(struct d3d12_command_list *list, VkBuffer indirect,
+     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+     const struct d3d12_compute_pipeline_state *cs = &list->state->compute;
+     VkCommandBuffer cb = list->cmd.vk_command_buffer;
+-    static unsigned int logged[2];
++    static unsigned int logged[8][2];
+ 
+     if (cs->umax_low) umax02_dependency(list, false);
+     if (indirect) VK_CALL(vkCmdDispatchIndirect(cb, indirect, offset));
+@@ -9429,8 +9431,8 @@ static void umax02_dispatch(struct d3d12_command_list *list, VkBuffer indirect,
+     else VK_CALL(vkCmdDispatch(cb, x, y, z));
+     umax02_dependency(list, true);
+     VK_CALL(vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cs->vk_pipeline));
+-    if (__atomic_fetch_add(&logged[!!indirect], 1u, __ATOMIC_RELAXED) < 6)
+-        ERR("UMAX02 recorded=%016llx indirect=%u phases=2.\n", (unsigned long long)cs->code.meta.hash, !!indirect);
++    if (!__atomic_exchange_n(&logged[umax02_index(cs->code.meta.hash)][!!indirect], 1u, __ATOMIC_RELAXED))
++        ERR("UMAX02.1 recorded=%016llx indirect=%u phases=2.\n", (unsigned long long)cs->code.meta.hash, !!indirect);
+ }
+ 
+ static void STDMETHODCALLTYPE d3d12_command_list_Dispatch(d3d12_command_list_iface *iface,
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 024ce3e..23e93ce 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -10526,7 +10526,7 @@ static void vkd3d_compute_shader_interface_key(struct d3d12_device *device)
+     if (vkd3d_gs01_re9)
+     {
+         static unsigned int seen;
+-        key = hash_fnv1_iterate_string(key, vkd3d_umax02 ? "RE9-UMAX02-replay-v1" : "RE9-GS01.1-v1");
++        key = hash_fnv1_iterate_string(key, vkd3d_umax02 ? "RE9-UMAX02.1-replay-v2" : "RE9-GS01.1-v1");
+         key = hash_fnv1_iterate_string(key, vkd3d_gs011_mode);
+         if (gs01_first(&seen))
+             ERR("GS01.1 device=%s global=0x%llX heap=%u db=%u embedded=%u pad_required=%u key=%016llx.\n",
+diff --git a/libs/vkd3d/device_workarounds.c b/libs/vkd3d/device_workarounds.c
+index 2e36f73..10a59f2 100644
+--- a/libs/vkd3d/device_workarounds.c
++++ b/libs/vkd3d/device_workarounds.c
+@@ -805,7 +805,7 @@ void d3d12_device_init_workarounds(struct d3d12_device *device)
+     if (vkd3d_umax02 && strstr(device->device_info.properties2.properties.deviceName, "725"))
+     {
+         device->workarounds.quirks.global_quirks &= ~VKD3D_SHADER_QUIRK_ENABLE_FAIR_SCHEDULING;
+-        ERR("UMAX02 active fair=per-entry global=%llx dgc=%u.\n",
++        ERR("UMAX02.1 active fair=per-entry global=%llx dgc=%u.\n",
+                 (unsigned long long)device->workarounds.quirks.global_quirks,
+                 (unsigned)device->device_info.device_generated_commands_features.deviceGeneratedCommands);
+     }
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index 7e41b2c..593da5f 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -3671,7 +3671,7 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+     {
+         static unsigned int warned;
+         if (gs01_first(&warned))
+-            ERR("UMAX02 unsupported SPIR-V %016llx, retaining validation.\n", (unsigned long long)spirv_code->meta.hash);
++            ERR("UMAX02.1 unsupported SPIR-V %016llx, retaining validation.\n", (unsigned long long)spirv_code->meta.hash);
+     }
+     if (FAILED(hr = vkd3d_setup_shader_stage(state, device,
+             &pipeline_info.stage, VK_SHADER_STAGE_COMPUTE_BIT,
+@@ -3804,7 +3804,7 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+     VK_CALL(vkDestroyShaderModule(device->vk_device, pipeline_info.stage.module, NULL));
+     if (low.code)
+     {
+-        static unsigned int logged;
++        static unsigned int logged[8];
+         if (vr == VK_SUCCESS)
+         {
+             if (SUCCEEDED(hr = vkd3d_setup_shader_stage(state, device, &pipeline_info.stage,
+@@ -3822,8 +3822,8 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+             VK_CALL(vkDestroyPipeline(device->vk_device, state->compute.umax_low, NULL));
+             return FAILED(hr) ? hr : (vr < 0 ? hresult_from_vk_result(vr) : E_FAIL);
+         }
+-        if (__atomic_fetch_add(&logged, 1u, __ATOMIC_RELAXED) < 8)
+-            ERR("UMAX02 pair=%016llx validation=pass db=1.\n", (unsigned long long)spirv_code->meta.hash);
++        if (gs01_first(&logged[umax02_index(spirv_code->meta.hash)]))
++            ERR("UMAX02.1 pair=%016llx validation=pass db=1.\n", (unsigned long long)spirv_code->meta.hash);
+     }
+     if (vr < 0)
+     {
+diff --git a/libs/vkd3d/umax02.h b/libs/vkd3d/umax02.h
+index ee6e8ff..b651709 100644
+--- a/libs/vkd3d/umax02.h
++++ b/libs/vkd3d/umax02.h
+@@ -4,13 +4,7 @@
+  * Preserve the descriptor, stride, index, scope and all other instructions. */
+ #include "../../khronos/SPIRV-Headers/include/spirv/unified1/spirv.h"
+ 
+-static bool umax02_known(uint64_t h, bool pixel)
+-{
+-    if (pixel)
+-        return h == UINT64_C(0xa6abd6924b9550dc);
+-    return h == UINT64_C(0x07e43d096e42a457) || h == UINT64_C(0x0ba12036091e60e2)
+-            || h == UINT64_C(0x1cdc3417fdb87b17);
+-}
++#include "umax02_targets.h"
+ 
+ static bool umax02_lower(const uint32_t *src, size_t bytes, bool low, bool pixel,
+         uint32_t *out, size_t *written)
+diff --git a/libs/vkd3d/umax02_targets.h b/libs/vkd3d/umax02_targets.h
+new file mode 100644
+index 0000000..072a349
+--- /dev/null
++++ b/libs/vkd3d/umax02_targets.h
+@@ -0,0 +1,19 @@
++/* Ordered by the frequency of PSO rejection in UMAX01. */
++static inline unsigned umax02_index(uint64_t h)
++{
++    static const uint64_t targets[] = {
++        UINT64_C(0x07e43d096e42a457), UINT64_C(0x2da56519650e5bc6),
++        UINT64_C(0x714a4b300eafeae8), UINT64_C(0x0ba12036091e60e2),
++        UINT64_C(0x1cdc3417fdb87b17), UINT64_C(0x75815e8c51168802),
++        UINT64_C(0x86b7ac3c3ba8ff47),
++    };
++    unsigned i;
++    for (i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i)
++        if (targets[i] == h) return i;
++    return 7;
++}
++
++static inline bool umax02_known(uint64_t h, bool pixel)
++{
++    return pixel ? h == UINT64_C(0xa6abd6924b9550dc) : umax02_index(h) < 7;
++}
