@@ -1,0 +1,2024 @@
+diff --git a/include/private/vkd3d_gs01.h b/include/private/vkd3d_gs01.h
+new file mode 100644
+index 0000000..00c0cba
+--- /dev/null
++++ b/include/private/vkd3d_gs01.h
+@@ -0,0 +1,16 @@
++#ifndef VKD3D_GS01_H
++#define VKD3D_GS01_H
++#define GS01_PROFILE (VKD3D_SHADER_QUIRK_DESCRIPTOR_HEAP_ROBUSTNESS | \
++        VKD3D_SHADER_QUIRK_CLAMP_WAVE_SIZE_TO_THREAD_GROUP32 | \
++        VKD3D_SHADER_QUIRK_ENABLE_FAIR_SCHEDULING)
++_Static_assert(GS01_PROFILE == 0xc00010000ull, "GS01 profile mismatch");
++
++/* Set once during application workaround selection. */
++extern bool vkd3d_gs01_re9, vkd3d_umax02;
++extern char vkd3d_gs011_mode[4]; /* robustness, wave clamp, fair scheduling */
++static inline bool gs01_first(unsigned int *seen)
++{
++    return !__atomic_load_n(seen, __ATOMIC_RELAXED) &&
++            !__atomic_exchange_n(seen, 1u, __ATOMIC_RELAXED);
++}
++#endif
+diff --git a/libs/d3d12/main.c b/libs/d3d12/main.c
+index 6bc2455..06de55a 100644
+--- a/libs/d3d12/main.c
++++ b/libs/d3d12/main.c
+@@ -109,6 +109,25 @@ fail:
+     return false;
+ }
+ 
++static const char *cull011_core_location(void)
++{
++#ifdef _WIN32
++    char path[VKD3D_PATH_MAX], system[VKD3D_PATH_MAX];
++    DWORD length;
++
++    length = GetSystemDirectoryA(system, sizeof(system));
++    if (!length || length + sizeof("\\" SONAME_D3D12CORE) > sizeof(system))
++        return "unknown";
++    vkd3d_strlcat(system, sizeof(system), "\\" SONAME_D3D12CORE);
++    length = GetModuleFileNameA((HMODULE)d3d12core_module, path, sizeof(path));
++    if (!length || length >= sizeof(path))
++        return "unknown";
++    return !lstrcmpiA(path, system) ? "system" : "other";
++#else
++    return "native";
++#endif
++}
++
+ static void load_d3d12core_once(void)
+ {
+     bool ret;
+@@ -128,6 +147,9 @@ static void load_d3d12core_once(void)
+     }
+ #endif
+ 
++    ERR("WRAP01 wrapper build=10701 bits=%u core_location=%s.\n",
++            (unsigned int)(sizeof(void *) * 8), ret ? cull011_core_location() : "not-found");
++
+     if (!ret)
+     {
+         ERR("Failed to find vkd3d-proton d3d12core interfaces. Make sure " SONAME_D3D12CORE " is installed as well.\n");
+diff --git a/libs/d3d12core/main.c b/libs/d3d12core/main.c
+index fa299e3..68b6983 100644
+--- a/libs/d3d12core/main.c
++++ b/libs/d3d12core/main.c
+@@ -1347,6 +1347,9 @@ static HRESULT d3d12core_D3D12GetInterface(REFCLSID rcslid, REFIID iid, void **d
+ 
+ HRESULT WINAPI DLLEXPORT D3D12GetInterface(REFCLSID rcslid, REFIID iid, void **debug)
+ {
++    static uint32_t seen;
++    if (!vkd3d_atomic_uint32_exchange_explicit(&seen, 1, vkd3d_memory_order_relaxed))
++        ERR("WRAP01 core build=10701 bits=%u.\n", (unsigned int)(sizeof(void *) * 8));
+     return d3d12core_D3D12GetInterface(rcslid, iid, debug);
+ }
+ 
+diff --git a/libs/vkd3d-common/platform.c b/libs/vkd3d-common/platform.c
+index e93cbf7..1cfa86f 100644
+--- a/libs/vkd3d-common/platform.c
++++ b/libs/vkd3d-common/platform.c
+@@ -299,13 +299,13 @@ enum vkd3d_application_engine_class vkd3d_get_engine_version(uint32_t *major, ui
+     PathCchRemoveFileSpec(exe_path, ARRAY_SIZE(exe_path));
+ 
+     if (FAILED(PathCchCombineEx(path, ARRAY_SIZE(path), exe_path,
+-            L"..\\..\\..\\Engine\\Binaries\\Win64\\CrashReportClient.exe", PATHCCH_NONE)))
++            L"..\\..\\..\\Engine\\Binaries\\Win64\\CrashReportClient.exe", 0)))
+         return VKD3D_APPLICATION_ENGINE_CLASS_UNKNOWN;
+     if ((engine_class = get_engine_version_from_exe(path, major, minor, patch, false)))
+         return engine_class;
+ 
+     if (FAILED(PathCchCombineEx(path, ARRAY_SIZE(path), exe_path,
+-            L"..\\..\\..\\Engine\\Binaries\\Win64\\UnrealCEFSubProcess.exe", PATHCCH_NONE)))
++            L"..\\..\\..\\Engine\\Binaries\\Win64\\UnrealCEFSubProcess.exe", 0)))
+         return VKD3D_APPLICATION_ENGINE_CLASS_UNKNOWN;
+     if ((engine_class = get_engine_version_from_exe(path, major, minor, patch, false)))
+         return engine_class;
+@@ -338,7 +338,7 @@ enum vkd3d_application_engine_class vkd3d_get_engine_version(uint32_t *major, ui
+      * An earlier attempt was made to check for CAPCOM CompanyName,
+      * but some games do not have that. This check seems more robust overall. */
+     if (FAILED(PathCchCombineEx(path, ARRAY_SIZE(path), exe_path,
+-            L"re_chunk_000.pak", PATHCCH_NONE)))
++            L"re_chunk_000.pak", 0)))
+         return engine_class;
+ 
+     if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
+@@ -348,7 +348,7 @@ enum vkd3d_application_engine_class vkd3d_get_engine_version(uint32_t *major, ui
+      * As a last ditch effort, try to see if Content/Paks folder exists.
+      * This one seems to be rather universal. */
+     if (FAILED(PathCchCombineEx(path, ARRAY_SIZE(path), exe_path,
+-            L"..\\..\\Content\\Paks", PATHCCH_NONE)))
++            L"..\\..\\Content\\Paks", 0)))
+         return VKD3D_APPLICATION_ENGINE_CLASS_UNKNOWN;
+ 
+     engine_class = GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES
+diff --git a/libs/vkd3d-shader/dxil.c b/libs/vkd3d-shader/dxil.c
+index 4ede97d..f6bb4df 100644
+--- a/libs/vkd3d-shader/dxil.c
++++ b/libs/vkd3d-shader/dxil.c
+@@ -21,6 +21,7 @@
+ #define DXIL_SPV_ENABLE_EXPERIMENTAL_WORKGRAPHS
+ #define DXIL_SPV_ENABLE_EXPERIMENTAL_MULTIVIEW
+ #include "vkd3d_shader_private.h"
++#include "vkd3d_gs01.h"
+ #include "vkd3d_utf8.h"
+ #include "vkd3d_string.h"
+ #include <inttypes.h>
+@@ -830,6 +831,18 @@ static int vkd3d_dxil_converter_set_options(dxil_spv_converter converter,
+         return VKD3D_ERROR_NOT_IMPLEMENTED;
+     }
+ 
++    /* Report successful option selection once per interface, even on non-culling shaders. */
++    if (compiler_args->quirks && (compiler_args->quirks->global_quirks & GS01_PROFILE) == GS01_PROFILE
++            && (quirks & GS01_PROFILE) == GS01_PROFILE)
++    {
++        static unsigned int seen[4];
++        unsigned int alias = !!(shader_interface_info->flags & VKD3D_SHADER_INTERFACE_RAW_VA_ALIAS_DESCRIPTOR_BUFFER);
++        unsigned int heap = !!(shader_interface_info->flags & VKD3D_SHADER_INTERFACE_HEAP_LOWERING);
++        if (gs01_first(&seen[2 * heap + alias]))
++            ERR("GS01.1 DXIL hash=%016llx mask=0x%llX clamp=1 fair=1 alias=%u heap_lowering=%u robust_option=%u.\n",
++                    (unsigned long long)hash, (unsigned long long)quirks, alias, heap, alias);
++    }
++
+     {
+         struct dxil_spv_option_ssbo_alignment helper =
+                 { { DXIL_SPV_OPTION_SSBO_ALIGNMENT }, shader_interface_info->min_ssbo_alignment };
+diff --git a/libs/vkd3d/cache.c b/libs/vkd3d/cache.c
+index 2ab97aa..68abb0a 100644
+--- a/libs/vkd3d/cache.c
++++ b/libs/vkd3d/cache.c
+@@ -20,6 +20,7 @@
+ #define VKD3D_DBG_CHANNEL VKD3D_DBG_CHANNEL_API
+ 
+ #include "vkd3d_private.h"
++#include "vkd3d_gs01.h"
+ #include "vkd3d_shader.h"
+ 
+ struct vkd3d_cached_pipeline_key
+@@ -3272,6 +3273,28 @@ HRESULT vkd3d_pipeline_library_init_disk_cache(struct vkd3d_pipeline_library_dis
+         vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), ".");
+         vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), app_name_str);
+     }
++    if (vkd3d_gs01_re9)
++    {
++        vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), vkd3d_umax02 ? ".umax021-v2-" : ".gs011-");
++        vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), vkd3d_gs011_mode);
++    }
++    if (device->cull01_batch && device->cull01_batch != CULL01_INCOMPATIBLE_BATCH)
++    {
++        char suffix[32];
++        int len = snprintf(suffix, sizeof(suffix), device->wrap01_strict ?
++                ".wrap01-meshlet-v1-%u" : device->cull02_local ?
++                ".cull02-local-v1-%u" : ".cull011-v2-%u", device->cull01_batch);
++
++        /* If there is no room for the full isolated name and temporary suffix,
++         * leave disk caching disabled instead of truncating to a shared path. */
++        if (len < 0 || (size_t)len >= sizeof(suffix) ||
++                strlen(cache->read_path) + len + sizeof(".cache.write") > sizeof(cache->read_path))
++        {
++            WARN("CULL01 shader cache path too long; disk cache disabled.\n");
++            return S_OK;
++        }
++        vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), suffix);
++    }
+     vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), ".cache");
+ 
+ #ifdef _WIN32
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index c97af6a..11f7f67 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -20,10 +20,12 @@
+ #define VKD3D_DBG_CHANNEL VKD3D_DBG_CHANNEL_API
+ 
+ #include "vkd3d_private.h"
++#include "vkd3d_gs01.h"
+ #include "vkd3d_d3dkmt.h"
+ #include "vkd3d_swapchain_factory.h"
+ #include "vkd3d_descriptor_debug.h"
+ #include "vkd3d_timestamp_profiler.h"
++static void nx_timeline(VkSemaphore sem, uint64_t target, VkResult vr);
+ #ifdef VKD3D_ENABLE_RENDERDOC
+ #include "vkd3d_renderdoc.h"
+ #endif
+@@ -466,14 +468,44 @@ struct vkd3d_waiting_fence_submission_info
+ {
+     struct d3d12_command_allocator **command_allocators;
+     size_t num_command_allocators;
++    uint8_t cull01_work;
+ };
+ 
++_Static_assert(sizeof(struct vkd3d_waiting_fence_submission_info) <=
++        sizeof(((struct vkd3d_fence_wait_info *)0)->userdata), "submission userdata too small");
++
++enum cull01_work_bits
++{
++    CULL01_MAIN = 1,
++    CULL01_INDIRECT_07E4 = 2,
++    CULL01_INDIRECT_2DA5 = 4,
++};
++
++/* A successful existing timeline wait retires the submission. It does not
++ * prove nonzero GPU indirect dimensions, coverage or correct buffer contents.
++ * The bitset is copied by value: no secondary CB handle table or extra waits. */
++static void cull01_note_retirement(unsigned int work, bool complete)
++{
++    static unsigned int logged[3];
++    static const char *const tags[] = {"b677d48c0873c782", "07e43d096e42a457", "2da56519650e5bc6"};
++    unsigned int i;
++
++    if (!complete)
++        return;
++    for (i = 0; i < ARRAY_SIZE(tags); i++)
++        if ((work & (1u << i)) && gs01_first(&logged[i]))
++            ERR("CULL01 retired submission hash=%s indirect=%u.\n", tags[i], !!i);
++}
++
+ static void vkd3d_waiting_fence_release_submission(struct vkd3d_fence_worker *worker,
+         void *userdata, bool complete)
+ {
+     struct vkd3d_waiting_fence_submission_info *info = userdata;
+     size_t i;
+ 
++    if (info->cull01_work)
++        cull01_note_retirement(info->cull01_work, complete);
++
+     for (i = 0; i < info->num_command_allocators; i++)
+         d3d12_command_allocator_dec_ref(info->command_allocators[i]);
+ 
+@@ -656,7 +688,11 @@ static void vkd3d_wait_for_gpu_timeline_semaphore(struct vkd3d_fence_worker *wor
+ 
+         if (vr != VK_SUCCESS)
+         {
++            nx_timeline(fence->fence_info.vk_semaphore, fence->fence_info.vk_semaphore_value, vr);
+             ERR("Failed to wait for Vulkan timeline semaphore, vr %d.\n", vr);
++            ERR("RE9-A725 R09: timeline failure target=%llu.\n",
++                    (unsigned long long)fence->fence_info.vk_semaphore_value);
++
+             VKD3D_DEVICE_REPORT_FAULT_AND_BREADCRUMB_IF(device, vr == VK_ERROR_DEVICE_LOST || vr == VK_TIMEOUT, vr);
+             vkd3d_waiting_fence_complete_submissions(device, worker, fence, false);
+             return;
+@@ -857,6 +893,8 @@ static const struct vkd3d_shader_root_parameter *root_signature_get_root_descrip
+     return p;
+ }
+ 
++#include "nx02.h"
++
+ /* ID3D12Fence */
+ static void d3d12_fence_destroy_vk_objects(struct d3d12_fence *fence)
+ {
+@@ -2178,6 +2216,7 @@ static HRESULT d3d12_command_list_begin_command_buffer(struct d3d12_command_list
+             VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT : 0;
+     begin_info.pInheritanceInfo = NULL;
+ 
++    nx_begin(list->cmd.vk_command_buffer);
+     if ((vr = VK_CALL(vkBeginCommandBuffer(list->cmd.vk_command_buffer, &begin_info))) < 0)
+     {
+         WARN("Failed to begin command buffer, vr %d.\n", vr);
+@@ -2312,6 +2351,7 @@ static void d3d12_command_list_begin_new_sequence(struct d3d12_command_list *lis
+     begin_info.flags = VKD3D_CONFIG_FLAG_IS_SET(ONE_TIME_SUBMIT) ?
+             VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT : 0;
+     begin_info.pInheritanceInfo = NULL;
++    nx_begin(iteration->vk_command_buffer);
+     if ((vr = VK_CALL(vkBeginCommandBuffer(iteration->vk_command_buffer, &begin_info))) < 0)
+     {
+         VK_CALL(vkFreeCommandBuffers(list->device->vk_device,
+@@ -9384,6 +9424,78 @@ static void d3d12_command_list_check_compute_barrier(struct d3d12_command_list *
+             list->device, list->cmd.vk_command_buffer);
+ }
+ 
++#include "umax02_targets.h"
++
++static void umax02_dependency(struct d3d12_command_list *list, bool publish)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    VkMemoryBarrier2 m = {0};
++    VkDependencyInfo d = {0};
++    m.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
++    m.srcStageMask = m.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
++    if (publish && list->type == D3D12_COMMAND_LIST_TYPE_DIRECT)
++        m.dstStageMask |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
++    m.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
++    m.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
++    d.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
++    d.memoryBarrierCount = 1;
++    d.pMemoryBarriers = &m;
++    VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &d));
++}
++
++static void umax02_dispatch(struct d3d12_command_list *list, VkBuffer indirect, VkDeviceSize offset,
++        unsigned int x, unsigned int y, unsigned int z)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    const struct d3d12_compute_pipeline_state *cs = &list->state->compute;
++    VkCommandBuffer cb = list->cmd.vk_command_buffer;
++    static unsigned int logged[8][2];
++
++    if (cs->umax_low) umax02_dependency(list, false);
++    if (indirect) VK_CALL(vkCmdDispatchIndirect(cb, indirect, offset));
++    else VK_CALL(vkCmdDispatch(cb, x, y, z));
++    if (!cs->umax_low) return;
++
++    umax02_dependency(list, false);
++    VK_CALL(vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cs->umax_low));
++    if (indirect) VK_CALL(vkCmdDispatchIndirect(cb, indirect, offset));
++    else VK_CALL(vkCmdDispatch(cb, x, y, z));
++    umax02_dependency(list, true);
++    VK_CALL(vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cs->vk_pipeline));
++    if (!__atomic_exchange_n(&logged[umax02_index(cs->code.meta.hash)][!!indirect], 1u, __ATOMIC_RELAXED))
++        ERR("UMAX02.1 recorded=%016llx indirect=%u phases=2.\n", (unsigned long long)cs->code.meta.hash, !!indirect);
++}
++
++static void cull01_dispatch_workers(struct d3d12_command_list *list, unsigned int batch)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    static unsigned int logged[129];
++    VkMemoryBarrier2 memory = {0};
++    VkDependencyInfo dependency = {0};
++    unsigned int base;
++
++    /* A new batch shares the prior batch's queue, counters and UAV outputs. Keep
++     * bindings unchanged. The app's original dependencies cover later commands.
++     * No resource ranges are guessed: the shader accesses bindless UAVs. */
++    memory.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
++    memory.srcStageMask = memory.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
++    memory.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
++    memory.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
++    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
++    dependency.memoryBarrierCount = 1;
++    dependency.pMemoryBarriers = &memory;
++
++    for (base = 0; base < 256; base += batch)
++    {
++        if (base)
++            VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dependency));
++        VK_CALL(vkCmdDispatch(list->cmd.vk_command_buffer, batch, 1, 1));
++    }
++
++    if (gs01_first(&logged[batch]))
++        ERR("CULL01 recorded hash=b677d48c0873c782 workers=%u batches=%u total=256.\n", batch, 256 / batch);
++}
++
+ static void STDMETHODCALLTYPE d3d12_command_list_Dispatch(d3d12_command_list_iface *iface,
+         UINT x, UINT y, UINT z)
+ {
+@@ -9391,6 +9503,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_Dispatch(d3d12_command_list_ifa
+     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+     struct vkd3d_scratch_allocation scratch;
+     const VkPhysicalDeviceLimits *limits;
++    unsigned int cull01_batch = 0;
+ 
+     TRACE("iface %p, x %u, y %u, z %u.\n", iface, x, y, z);
+ 
+@@ -9442,11 +9555,106 @@ static void STDMETHODCALLTYPE d3d12_command_list_Dispatch(d3d12_command_list_ifa
+ 
+     list->cmd.estimated_cost += VKD3D_COMMAND_COST_HIGH;
+ 
+-    if (!list->predication.fallback_enabled)
+-        VK_CALL(vkCmdDispatch(list->cmd.vk_command_buffer, x, y, z));
++
++    {
++        char mode[8];
++        if (vkd3d_get_env_var("VKD3D_RE9_COMPUTE_SYNC", mode, sizeof(mode)) && !strcmp(mode, "1"))
++        {
++            VkMemoryBarrier2 memory = {0};
++            VkDependencyInfo dependency = {0};
++            memory.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
++            memory.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
++            memory.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
++            memory.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
++            memory.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
++            dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
++            dependency.memoryBarrierCount = 1;
++            dependency.pMemoryBarriers = &memory;
++            VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dependency));
++        }
++    }
++    if (list->state->compute.code.meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
++            list->state->compute.code.meta.hash == UINT64_C(0xb677d48c0873c782))
++    {
++        static unsigned int warned;
++        const bool shadow = list->state->compute.code.meta.hash == UINT64_C(0xd4a17001fc5d0f80);
++        const char *key = shadow ? "VKD3D_RE9_SKIP_SUSPECT" : "VKD3D_RE9_SKIP_SUSPECT2";
++        const unsigned int batch = list->device->cull01_batch;
++        bool skip = false;
++
++        if (!batch)
++        {
++            char mode[8];
++            skip = vkd3d_get_env_var(key, mode, sizeof(mode)) && !strcmp(mode, "1");
++        }
++        else if (shadow)
++            skip = list->device->cull01_skip_shadow;
++        else if (batch == CULL01_INCOMPATIBLE_BATCH)
++            skip = true;
++        else if (list->device->cull02_local && !list->state->compute.cull02_local)
++        {
++            skip = true;
++            if (gs01_first(&warned))
++                ERR("CULL02 skipped main: local8 requires the verified local-owner pipeline.\n");
++        }
++        else
++        {
++            /* Never fall through to the original large dispatch in active mode.
++             * Unreviewed dimensions, predicate modes and bundles are not split. */
++            if (x != 256 || y != 1 || z != 1 ||
++                    (list->type != D3D12_COMMAND_LIST_TYPE_DIRECT && list->type != D3D12_COMMAND_LIST_TYPE_COMPUTE) ||
++                    list->is_inside_render_pass || list->predication.va || list->predication.fallback_enabled ||
++                    list->predication.enabled_on_command_buffer || list->predication.current_enabled ||
++                    list->state->compute.umax_low)
++            {
++                skip = true;
++                if (gs01_first(&warned))
++                    ERR("CULL01.1 rejected direct main dispatch %u %u %u type=%u render_pass=%u "
++                            "predicate=%u fallback=%u umax=%u, skipping.\n", x, y, z, (unsigned int)list->type,
++                            (unsigned int)list->is_inside_render_pass, (unsigned int)!!(list->predication.va ||
++                            list->predication.enabled_on_command_buffer || list->predication.current_enabled),
++                            (unsigned int)list->predication.fallback_enabled, (unsigned int)!!list->state->compute.umax_low);
++            }
++            else
++                cull01_batch = batch;
++        }
++        if (nx_enabled())
++            nx_dispatch(list, list->state->compute.code.meta.hash, skip);
++        else
++            ERR("RE9-A725 R09: suspect %s dispatch %u %u %u, skip=%u.\n", key, x, y, z, (unsigned int)skip);
++        if (skip)
++            return;
++    }
++
++    if (cull01_batch)
++    {
++        list->cmd.estimated_cost += (256 / cull01_batch - 1) * VKD3D_COMMAND_COST_HIGH;
++        cull01_dispatch_workers(list, cull01_batch);
++        list->cmd.cull01_work |= CULL01_MAIN;
++    }
++    else if (!list->predication.fallback_enabled)
++        umax02_dispatch(list, VK_NULL_HANDLE, 0, x, y, z);
+     else
+-        VK_CALL(vkCmdDispatchIndirect(list->cmd.vk_command_buffer, scratch.buffer, scratch.offset));
++        umax02_dispatch(list, scratch.buffer, scratch.offset, 0, 0, 0);
+ 
++
++    {
++        char mode[8];
++        if (vkd3d_get_env_var("VKD3D_RE9_COMPUTE_SYNC", mode, sizeof(mode)) && !strcmp(mode, "1"))
++        {
++            VkMemoryBarrier2 memory = {0};
++            VkDependencyInfo dependency = {0};
++            memory.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
++            memory.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
++            memory.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
++            memory.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
++            memory.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
++            dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
++            dependency.memoryBarrierCount = 1;
++            dependency.pMemoryBarriers = &memory;
++            VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dependency));
++        }
++    }
+     VKD3D_BREADCRUMB_AUX32(x);
+     VKD3D_BREADCRUMB_AUX32(y);
+     VKD3D_BREADCRUMB_AUX32(z);
+@@ -9507,6 +9715,8 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyBufferRegion(d3d12_command_
+ 
+     d3d12_command_list_mark_copy_buffer_write(list, copy_info.dstBuffer, buffer_copy.dstOffset, buffer_copy.size,
+             !!(dst_resource->flags & VKD3D_RESOURCE_RESERVED));
++    nx_write(list->cmd.vk_command_buffer, copy_info.dstBuffer, buffer_copy.dstOffset,
++            buffer_copy.size, 0, copy_info.srcBuffer);
+     VK_CALL(vkCmdCopyBuffer2(list->cmd.vk_command_buffer, &copy_info));
+ 
+     VKD3D_BREADCRUMB_COMMAND(COPY);
+@@ -16939,6 +17149,8 @@ static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list
+                 VkDeviceAddress hi_va = min(end_va, start_va + rects[i].right * format->byte_count);
+                 if (lo_va >= hi_va)
+                     continue;
++                nx_write(list->cmd.vk_command_buffer, resource->res.vk_buffer,
++                        resource->mem.offset + (lo_va - resource->res.va), hi_va - lo_va, fill_pattern, VK_NULL_HANDLE);
+                 VK_CALL(vkCmdFillBuffer(list->cmd.vk_command_buffer,
+                         resource->res.vk_buffer,
+                         resource->mem.offset + (lo_va - resource->res.va),
+@@ -16947,6 +17159,8 @@ static bool d3d12_command_list_clear_uav_builtin(struct d3d12_command_list *list
+         }
+         else
+         {
++            nx_write(list->cmd.vk_command_buffer, resource->res.vk_buffer,
++                    resource->mem.offset + (args->u.buffer.va - resource->res.va), args->u.buffer.range, fill_pattern, VK_NULL_HANDLE);
+             VK_CALL(vkCmdFillBuffer(list->cmd.vk_command_buffer,
+                     resource->res.vk_buffer,
+                     resource->mem.offset + (args->u.buffer.va - resource->res.va),
+@@ -18826,6 +19040,34 @@ void d3d12_command_list_flush_dgc_batch(struct d3d12_command_list *list)
+             state ? &state->ID3D12PipelineState_iface : NULL);
+ }
+ 
++/* ExecuteIndirect does not pass through Dispatch. Unknown GPU dimensions
++ * cannot be replaced by unconditional groups. Refuse only the guarded PSOs
++ * before predication/count patching and before generated-command templates.
++ * Preserve the signature's D3D12 root argument reset even on a skipped call. */
++static bool cull011_skip_indirect(struct d3d12_command_list *list, struct d3d12_command_signature *signature)
++{
++    static unsigned int warned[2];
++    uint64_t hash;
++    bool shadow;
++
++    if (!list->device->cull01_batch || signature->pipeline_type != VKD3D_PIPELINE_TYPE_COMPUTE ||
++            !d3d12_pipeline_state_is_compute(list->state))
++        return false;
++
++    hash = list->state->compute.code.meta.hash;
++    shadow = hash == UINT64_C(0xd4a17001fc5d0f80);
++    if (hash != UINT64_C(0xb677d48c0873c782) && !(shadow && list->device->cull01_skip_shadow))
++        return false;
++
++    d3d12_command_list_flush_dgc_batch(list);
++    if (signature->requires_state_template)
++        d3d12_command_list_clear_signature_state(list, signature);
++    if (gs01_first(&warned[shadow]))
++        ERR("CULL01.1 rejected ExecuteIndirect hash=%016llx template=%u; GPU dimensions unknown, skipping.\n",
++                (unsigned long long)hash, (unsigned int)signature->requires_state_template);
++    return true;
++}
++
+ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_list_iface *iface,
+         ID3D12CommandSignature *command_signature, UINT max_command_count, ID3D12Resource *arg_buffer,
+         UINT64 arg_buffer_offset, ID3D12Resource *count_buffer, UINT64 count_buffer_offset)
+@@ -18870,6 +19112,9 @@ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_l
+ 
+     d3d12_command_list_end_transfer_batch(list, true);
+ 
++    if (cull011_skip_indirect(list, sig_impl))
++        return;
++
+     if (sig_impl->requires_state_template)
+     {
+         d3d12_command_list_execute_indirect_state_template_dgc(list, sig_impl,
+@@ -19040,7 +19285,15 @@ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_l
+              * Not the most useful feature ever, but it has to work. */
+             for (i = 0; i < max_command_count; i++)
+             {
+-                VK_CALL(vkCmdDispatchIndirect(list->cmd.vk_command_buffer, scratch.buffer, scratch.offset));
++                umax02_dispatch(list, scratch.buffer, scratch.offset, 0, 0, 0);
++                if (!i && list->device->cull01_batch && list->device->cull01_batch != CULL01_INCOMPATIBLE_BATCH &&
++                        list->state->compute.umax_low)
++                {
++                    if (list->state->compute.code.meta.hash == UINT64_C(0x07e43d096e42a457))
++                        list->cmd.cull01_work |= CULL01_INDIRECT_07E4;
++                    else if (list->state->compute.code.meta.hash == UINT64_C(0x2da56519650e5bc6))
++                        list->cmd.cull01_work |= CULL01_INDIRECT_2DA5;
++                }
+                 VKD3D_BREADCRUMB_AUX32(i);
+                 VKD3D_BREADCRUMB_COMMAND(EXECUTE_INDIRECT_UNROLL_COMPUTE);
+                 scratch.offset += unrolled_stride;
+@@ -24133,6 +24386,7 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+         vkd3d_timestamp_profiler_submit_command_list(command_queue->device->timestamp_profiler, cmd_list);
+ #endif
+ 
++        sub.execute.cull01_work |= cmd_list->cmd.cull01_work;
+         if (cmd_list->cmd.vk_query_reset_commands)
+             num_command_buffers++;
+         if (cmd_list->cmd.vk_cleanup_commands)
+@@ -24335,6 +24589,7 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+             buffer = &buffers[cmd_submit_count++];
+             buffer->sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+             buffer->commandBuffer = cmd_list->cmd.iterations[iter].vk_command_buffer;
++            nx_execute(cmd_list->device, buffer->commandBuffer);
+             /* Pilfer this for purposes of signalling aux data. No need to allocate more stuff just to signal this. */
+             buffer->deviceMask = cmd_list->cmd.iterations[iter].fallback ? VKD3D_COMMAND_BUFFER_SUBMIT_INFO_DEVICE_MASK_FALLBACK_QUEUE : 0;
+         }
+@@ -25566,14 +25821,14 @@ static VkResult d3d12_command_queue_submit_split_locked(struct d3d12_device *dev
+                 split_submission.waitSemaphoreInfoCount =
+                         cmd_index == 0 ? input_submission->waitSemaphoreInfoCount : 0;
+ 
+-                if ((vr = VK_CALL(vkQueueSubmit2(vk_queue, 1, &split_submission, VK_NULL_HANDLE))) < 0)
++                if ((vr = nx_queue_submit(vk_procs->vkQueueSubmit2, vk_queue, 1, &split_submission, VK_NULL_HANDLE)) < 0)
+                 {
+                     ERR("Failed to submit queue(s), vr %d.\n", vr);
+                     return vr;
+                 }
+             }
+         }
+-        else if ((vr = VK_CALL(vkQueueSubmit2(vk_queue, 1, input_submission, VK_NULL_HANDLE))) < 0)
++        else if ((vr = nx_queue_submit(vk_procs->vkQueueSubmit2, vk_queue, 1, input_submission, VK_NULL_HANDLE)) < 0)
+         {
+             ERR("Failed to submit queue(s), vr %d.\n", vr);
+             return vr;
+@@ -25914,7 +26169,7 @@ static void d3d12_command_queue_execute(struct d3d12_command_queue *command_queu
+                 WARN("Performing a fallback copy queue submit. Bad perf :(\n");
+             }
+         }
+-        else if ((vr = VK_CALL(vkQueueSubmit2(vk_queue, num_submits, submit_desc, VK_NULL_HANDLE))) < 0)
++        else if ((vr = nx_queue_submit(vk_procs->vkQueueSubmit2, vk_queue, num_submits, submit_desc, VK_NULL_HANDLE)) < 0)
+         {
+             ERR("Failed to submit queue(s), vr %d.\n", vr);
+         }
+@@ -25984,6 +26239,7 @@ static void d3d12_command_queue_execute(struct d3d12_command_queue *command_queu
+                 &vkd3d_waiting_fence_release_submission, sizeof(*submission_info));
+         submission_info->command_allocators = exec->command_allocators;
+         submission_info->num_command_allocators = exec->num_command_allocators;
++        submission_info->cull01_work = exec->cull01_work;
+ 
+         if (FAILED(hr = vkd3d_enqueue_timeline_semaphore(&command_queue->fence_worker, &fence_info, &exec->timeline_cookie)))
+         {
+diff --git a/libs/vkd3d/cull02.h b/libs/vkd3d/cull02.h
+new file mode 100644
+index 0000000..9d90470
+--- /dev/null
++++ b/libs/vkd3d/cull02.h
+@@ -0,0 +1,114 @@
++/* CULL02 / b677. The runtime supplies the original SPIR-V at PSO creation.
++ * Match one reviewed DXIL hash, a fingerprint of the entire translated module
++ * and the exact scheduler instructions. Never look for generic polling loops. */
++#ifndef VKD3D_RE9_CULL02_H
++#define VKD3D_RE9_CULL02_H
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++#include "../../khronos/SPIRV-Headers/include/spirv/unified1/spirv.h"
++
++#define CULL02_MAIN_HASH UINT64_C(0xb677d48c0873c782)
++#define CULL02_MODULE_HASH UINT64_C(0xe0b78cd853a9e3f2)
++#define CULL02_SRC_BYTES 36520u
++#define CULL02_DST_BYTES (CULL02_SRC_BYTES + 32u * 4u)
++
++static uint64_t cull02_fingerprint(const void *src, size_t size)
++{
++    const uint8_t *bytes = src;
++    uint64_t h = UINT64_C(0xcbf29ce484222325);
++    size_t i;
++
++    for (i = 0; i < size; ++i)
++        h = h * UINT64_C(0x100000001b3) ^ bytes[i];
++    return h;
++}
++
++/* One worker per subgroup. Force both spill sites to use the shader's own
++ * no-export path. A lane retains its token until selected, then advances by
++ * min(SubgroupSize, 32) as before. Do not change root claims, per-lane leaf
++ * generation, allocation atomics, barriers, fair scheduling or output code.
++ *
++ * The original ring can still contain work at dispatch entry. Only exhausted
++ * workers dequeue it. Without new exports no worker needs to wait for another
++ * producer's active flag. While pending remains nonzero, up to two atomic read
++ * tickets for each of the 256 workers cover all 512 slots, even after wrap.
++ * There is no budget on real seeds or their children. A stale pending count
++ * cannot cause an unbounded empty sweep, and is never overwritten to hide it. */
++static bool cull02_lower(const uint32_t *src, size_t bytes, uint32_t *dst, size_t capacity)
++{
++    enum { u32 = 6, boolean = 142, zero = 113, one = 80, two = 67, no = 322,
++        has_seed = 176, run = 194, idle = 1704, increment, next, available, exhausted, proceed, bound };
++    uint32_t *d = dst;
++    unsigned int edits = 0;
++    size_t i, n;
++
++    if (!src || !dst || src == dst || bytes != CULL02_SRC_BYTES || capacity < CULL02_DST_BYTES ||
++            src[0] != SpvMagicNumber || src[3] != idle ||
++            cull02_fingerprint(src, bytes) != CULL02_MODULE_HASH)
++        return false;
++
++#define C02_MATCH(index, opcode, ...) do { \
++    const uint32_t args[] = {__VA_ARGS__}; \
++    if (src[index] != (((1u + sizeof(args) / 4u) << 16u) | SpvOp##opcode) || \
++            memcmp(src + (index) + 1, args, sizeof(args))) return false; \
++} while (0)
++    C02_MATCH(84, ExecutionMode, 4, SpvExecutionModeLocalSize, 32, 1, 1);
++    C02_MATCH(898, ConstantFalse, boolean, no);
++    C02_MATCH(1550, ULessThan, boolean, has_seed, 172, 158);
++    C02_MATCH(1555, LoopMerge, 1426, 1521, 0);
++    C02_MATCH(1733, Phi, boolean, 1396, 193, 1421, 143, 1416);
++    C02_MATCH(1766, Phi, boolean, run, 143, 1424, 1396, 1423);
++    C02_MATCH(1773, SelectionMerge, 1427, 0);
++    C02_MATCH(1776, BranchConditional, run, 1427, 1426);
++    C02_MATCH(2284, BranchConditional, 296, 1446, 1445);
++    C02_MATCH(2718, BranchConditional, 338, 1477, 1476);
++    C02_MATCH(3625, BranchConditional, 429, 1535, 1534);
++#undef C02_MATCH
++
++    memcpy(d, src, 20);
++    d[3] = bound;
++    d += 5;
++#define C02_EMIT(opcode, ...) do { \
++    const uint32_t args[] = {__VA_ARGS__}; \
++    *d++ = ((1u + sizeof(args) / 4u) << 16u) | SpvOp##opcode; \
++    memcpy(d, args, sizeof(args)); d += sizeof(args) / 4u; \
++} while (0)
++    for (i = 5; i < bytes / 4; i += n)
++    {
++        n = src[i] >> 16;
++        if (!n || n > bytes / 4 - i)
++            return false;
++        if (i == 1550)
++        {
++            C02_EMIT(Phi, u32, idle, zero, 1409, next, 1521);
++            ++edits;
++        }
++        else if (i == 1555)
++        {
++            C02_EMIT(IAdd, u32, increment, idle, one);
++            C02_EMIT(Select, u32, next, has_seed, zero, increment);
++            C02_EMIT(ULessThan, boolean, available, idle, two);
++            C02_EMIT(LogicalNot, boolean, exhausted, has_seed);
++            ++edits;
++        }
++        else if (i == 1773)
++        {
++            C02_EMIT(LogicalAnd, boolean, proceed, run, available);
++            ++edits;
++        }
++
++        memcpy(d, src + i, n * sizeof(*d));
++        switch (i)
++        {
++            case 1733: d[3] = no; ++edits; break;        /* no wait for active */
++            case 1776: d[1] = proceed; ++edits; break;   /* bounded drain */
++            case 2284: case 3625: d[1] = no; ++edits; break;
++            case 2718: d[1] = exhausted; ++edits; break; /* owner or drain, never both */
++        }
++        d += n;
++    }
++#undef C02_EMIT
++    return edits == 8 && (size_t)(d - dst) * 4 == CULL02_DST_BYTES;
++}
++#endif
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 53da50d..c081f3e 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -19,6 +19,7 @@
+ #define VKD3D_DBG_CHANNEL VKD3D_DBG_CHANNEL_API
+ 
+ #include "vkd3d_private.h"
++#include "vkd3d_gs01.h"
+ #include "vkd3d_sonames.h"
+ #include "vkd3d_descriptor_debug.h"
+ #include "vkd3d_timestamp_profiler.h"
+@@ -5273,6 +5274,22 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CheckFeatureSupport(d3d12_device_i
+ 
+             *data = device->d3d12_caps.options11;
+ 
++            {
++                char bypass[16];
++                char program[VKD3D_PATH_MAX];
++                if (vkd3d_get_env_var("VKD3D_RE9_A725_BYPASS", bypass, sizeof(bypass)) &&
++                        !strcmp(bypass, "1") &&
++                        vkd3d_get_program_name(program) &&
++                        (strstr(program, "re9.exe") || strstr(program, "RE9.exe")) &&
++                        strstr(device->device_info.properties2.properties.deviceName, "725"))
++                {
++                    WARN("RE9-A725 R09: OPTIONS11 override; native atomic64=%u. No emulation.\n",
++                            data->AtomicInt64OnDescriptorHeapResourceSupported);
++                    data->AtomicInt64OnDescriptorHeapResourceSupported = TRUE;
++                }
++            }
++
++
+             TRACE("AtomicInt64 on descriptor heap resource supported %u.\n", data->AtomicInt64OnDescriptorHeapResourceSupported);
+             return S_OK;
+         }
+@@ -10416,6 +10433,118 @@ static void vkd3d_init_shader_extensions(struct d3d12_device *device)
+     }
+ }
+ 
++/* An absent batch can use the numeric default. Empty, malformed or oversized
++ * values must never select that default. Keep this stricter read local to RE9. */
++static bool cull011_option(const char *key, char *value, size_t size)
++{
++#ifdef _WIN32
++    DWORD len;
++
++    SetLastError(ERROR_SUCCESS);
++    len = GetEnvironmentVariableA(key, value, size);
++    if (!len || len >= size)
++        value[0] = '\0';
++    return len || GetLastError() != ERROR_ENVVAR_NOT_FOUND;
++#else
++    return vkd3d_get_env_var(key, value, size);
++#endif
++}
++
++static const char *cull011_skip_value(const char *key)
++{
++    char value[8];
++    if (!cull011_option(key, value, sizeof(value)))
++        return "unset";
++    if (!strcmp(value, "0")) return "0";
++    if (!strcmp(value, "1")) return "1";
++    return "invalid";
++}
++
++/* Latch both skip policies and the batch before cache lookup. guard8 is a
++ * replacement for a skipped command, not permission for an unsplit dispatch.
++ * An older core or missing override sees the two original safety skips. */
++static unsigned int cull01_worker_batch(struct d3d12_device *device)
++{
++    static const char *const modes[] = {"1", "2", "4", "8", "16", "32", "64", "128"};
++    const char *name = device->device_info.properties2.properties.deviceName;
++    const char *main_skip, *shadow_skip, *source;
++    unsigned int i, batch = 0;
++    bool have_batch, guard, fd725;
++    char mode[16];
++
++    device->cull02_local = false;
++    device->wrap01_strict = false;
++    if (!vkd3d_gs01_re9)
++        return 0;
++
++    main_skip = cull011_skip_value("VKD3D_RE9_SKIP_SUSPECT2");
++    shadow_skip = cull011_skip_value("VKD3D_RE9_SKIP_SUSPECT");
++    have_batch = cull011_option("VKD3D_RE9_CULL01_BATCH", mode, sizeof(mode));
++    guard = have_batch && (!strcmp(mode, "guard8") || !strcmp(mode, "local8"));
++    fd725 = !strcmp(name, "Wrapper(Turnip Adreno (TM) 725)") ||
++            !strcmp(name, "Turnip Adreno (TM) 725") || !strcmp(name, "Adreno (TM) 725");
++    if (!have_batch || guard)
++        batch = 8;
++    else
++        for (i = 0; i < ARRAY_SIZE(modes); ++i)
++            if (!strcmp(mode, modes[i]))
++                batch = 1u << i;
++
++    source = !have_batch ? "unset" : (guard || batch) ? mode :
++            !strcmp(mode, "0") ? "0" : "invalid";
++    ERR("CULL02 config batch_env=%s main_skip=%s shadow_skip=%s device=%s driverID=%u layerID=%u "
++            "umax=%u profile=%s db=%u heap=%u embedded=%u.\n", source, main_skip, shadow_skip, name,
++            (unsigned int)device->device_info.vulkan_1_2_properties.driverID,
++            (unsigned int)device->device_info.layer_driver_id, (unsigned int)vkd3d_umax02,
++            vkd3d_gs011_mode, (unsigned int)d3d12_device_uses_descriptor_buffers(device),
++            (unsigned int)d3d12_device_use_descriptor_heap(device),
++            (unsigned int)d3d12_device_use_embedded_mutable_descriptors(device));
++
++    /* Explicit zero restores every original UMAX02.1 choice, including an
++     * unbounded main dispatch if its independent legacy skip is also zero.
++     * Leave unrelated devices alone when no experiment was requested. */
++    if ((have_batch && !strcmp(mode, "0")) || (!have_batch && !fd725))
++    {
++        ERR("CULL01.1 inactive: legacy dispatch and skip policy.\n");
++        return 0;
++    }
++
++    device->cull01_skip_shadow = true;
++    if (!batch || !fd725 || !vkd3d_umax02 || strcmp(vkd3d_gs011_mode, "000") ||
++            !d3d12_device_uses_descriptor_buffers(device) || d3d12_device_use_descriptor_heap(device) ||
++            d3d12_device_use_embedded_mutable_descriptors(device) ||
++            device->device_info.vulkan_1_2_properties.driverID != VK_DRIVER_ID_MESA_TURNIP)
++    {
++        ERR("CULL01.1 incompatible batch, device or profile: both cullers skipped.\n");
++        return CULL01_INCOMPATIBLE_BATCH;
++    }
++
++    if (guard)
++    {
++        if (!strcmp(main_skip, "1") && !strcmp(shadow_skip, "1"))
++        {
++            char wrap[16];
++
++            device->cull02_local = !strcmp(mode, "local8");
++            device->wrap01_strict = device->cull02_local &&
++                    cull011_option("VKD3D_RE9_STRICT_MESHLET", wrap, sizeof(wrap)) && !strcmp(wrap, "1");
++            if (device->cull02_local)
++                ERR("WRAP01 strict_meshlet=%u local8=1.\n", (unsigned int)device->wrap01_strict);
++            return batch;
++        }
++        ERR("CULL02 %s requires both legacy skips set to 1: both cullers skipped.\n", mode);
++        return CULL01_INCOMPATIBLE_BATCH;
++    }
++
++    device->cull01_skip_shadow = strcmp(shadow_skip, "0") != 0;
++    if (strcmp(main_skip, "0"))
++    {
++        ERR("CULL01.1 main culling skipped: no explicit main opt-in.\n");
++        return CULL01_INCOMPATIBLE_BATCH;
++    }
++    return batch;
++}
++
+ static void vkd3d_compute_shader_interface_key(struct d3d12_device *device)
+ {
+     /* This key needs to hold all state which could potentially affect shader compilation.
+@@ -10506,6 +10635,31 @@ static void vkd3d_compute_shader_interface_key(struct d3d12_device *device)
+         key = hash_fnv1_iterate_string(key, env);
+     }
+ 
++    if (vkd3d_gs01_re9)
++    {
++        static unsigned int seen;
++        key = hash_fnv1_iterate_string(key, vkd3d_umax02 ? "RE9-UMAX02.1-replay-v2" : "RE9-GS01.1-v1");
++        key = hash_fnv1_iterate_string(key, vkd3d_gs011_mode);
++        device->cull01_batch = cull01_worker_batch(device);
++        if (device->cull01_batch && device->cull01_batch != CULL01_INCOMPATIBLE_BATCH)
++        {
++            key = hash_fnv1_iterate_string(key, device->wrap01_strict ?
++                    "RE9-WRAP01-strict-meshlet-v1" : device->cull02_local ?
++                    "RE9-CULL02-local-owner-v1" : "RE9-CULL01.1-serial-worker-batch-v2");
++            key = hash_fnv1_iterate_u32(key, device->cull01_batch);
++            ERR("CULL02 enabled workers=%u key=%016llx local=%u.\n",
++                    device->cull01_batch, (unsigned long long)key, (unsigned int)device->cull02_local);
++        }
++        if (gs01_first(&seen))
++            ERR("GS01.1 device=%s global=0x%llX heap=%u db=%u embedded=%u pad_required=%u key=%016llx.\n",
++                    device->device_info.properties2.properties.deviceName,
++                    (unsigned long long)quirk_info->global_quirks,
++                    (unsigned)d3d12_device_use_descriptor_heap(device),
++                    (unsigned)d3d12_device_uses_descriptor_buffers(device),
++                    (unsigned)d3d12_device_use_embedded_mutable_descriptors(device),
++                    (unsigned)d3d12_descriptor_heap_require_padding_descriptors(device),
++                    (unsigned long long)key);
++    }
+     device->shader_interface_key = key;
+ }
+ 
+diff --git a/libs/vkd3d/device_workarounds.c b/libs/vkd3d/device_workarounds.c
+index 8e574ac..10a59f2 100644
+--- a/libs/vkd3d/device_workarounds.c
++++ b/libs/vkd3d/device_workarounds.c
+@@ -19,6 +19,7 @@
+ #define VKD3D_DBG_CHANNEL VKD3D_DBG_CHANNEL_API
+ 
+ #include "vkd3d_private.h"
++#include "vkd3d_gs01.h"
+ #include "vkd3d_platform.h"
+ 
+ bool vkd3d_debug_control_is_test_suite(void);
+@@ -42,6 +43,40 @@ static enum vkd3d_application_feature_override vkd3d_application_feature_overrid
+ typedef uint32_t vkd3d_application_feature_override_flags;
+ union vkd3d_config_flags vkd3d_config_flags;
+ struct vkd3d_shader_quirk_info vkd3d_shader_quirk_info_template;
++bool vkd3d_gs01_re9, vkd3d_umax02;
++char vkd3d_gs011_mode[4] = "000";
++
++static vkd3d_shader_quirks_t gs011_select_profile(void)
++{
++    static const struct
++    {
++        const char *name;
++        vkd3d_shader_quirks_t bit;
++    } options[] = {
++        {"VKD3D_RE9_GS01_ROBUSTNESS", VKD3D_SHADER_QUIRK_DESCRIPTOR_HEAP_ROBUSTNESS},
++        {"VKD3D_RE9_GS01_WAVE_CLAMP", VKD3D_SHADER_QUIRK_CLAMP_WAVE_SIZE_TO_THREAD_GROUP32},
++        {"VKD3D_RE9_GS01_FAIR_SCHEDULING", VKD3D_SHADER_QUIRK_ENABLE_FAIR_SCHEDULING},
++    };
++    vkd3d_shader_quirks_t mask = 0;
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(options); i++)
++    {
++        char value[16] = {0};
++        vkd3d_gs011_mode[i] = '0';
++        if (!vkd3d_get_env_var(options[i].name, value, sizeof(value)))
++            continue;
++        value[sizeof(value) - 1] = 0;
++        if (!strcmp(value, "1"))
++        {
++            mask |= options[i].bit;
++            vkd3d_gs011_mode[i] = '1';
++        }
++        else if (strcmp(value, "0"))
++            ERR("GS01.1 invalid %s, using 0.\n", options[i].name);
++    }
++    return mask;
++}
+ 
+ struct vkd3d_instance_application_meta
+ {
+@@ -388,6 +423,20 @@ void vkd3d_instance_apply_application_workarounds(void)
+         if (match)
+         {
+             vkd3d_shader_quirk_info_template = *meta->info;
++            /* GameSir 0001: preserve the generated entry table and default mask.
++             * Match the existing exact RE9 profile, never the RE Engine fallback. */
++            if (meta->mode == VKD3D_STRING_COMPARE_EXACT && !strcmp(meta->name, "re9.exe"))
++            {
++                vkd3d_shader_quirks_t profile = gs011_select_profile();
++                char enabled[8];
++                vkd3d_gs01_re9 = true;
++                vkd3d_umax02 = vkd3d_get_env_var("VKD3D_RE9_UMAX02", enabled, sizeof(enabled)) &&
++                        !strcmp(enabled, "1");
++                vkd3d_shader_quirk_info_template.global_quirks |= profile;
++                ERR("GS01.1 active re9.exe mode=%s profile=0x%llX entries=%u default=0x%llX.\n",
++                        vkd3d_gs011_mode, (unsigned long long)profile, meta->info->num_entry_points,
++                        (unsigned long long)meta->info->default_quirks);
++            }
+             INFO("Detected game %s, adding shader quirks for specific shaders.\n", app);
+             if (meta->comment)
+                 INFO("%s\n", meta->comment);
+@@ -751,6 +800,15 @@ void d3d12_device_init_workarounds(struct d3d12_device *device)
+ 
+     /* Have a local copy of this since we may need to apply per-device workarounds in shader compiler. */
+     device->workarounds.quirks = vkd3d_shader_quirk_info_template;
++    /* On FD725 only request RR for reviewed name entries, never for all PSOs.
++     * The per-entry table and IR3 occupancy checks remain in force. */
++    if (vkd3d_umax02 && strstr(device->device_info.properties2.properties.deviceName, "725"))
++    {
++        device->workarounds.quirks.global_quirks &= ~VKD3D_SHADER_QUIRK_ENABLE_FAIR_SCHEDULING;
++        ERR("UMAX02.1 active fair=per-entry global=%llx dgc=%u.\n",
++                (unsigned long long)device->workarounds.quirks.global_quirks,
++                (unsigned)device->device_info.device_generated_commands_features.deviceGeneratedCommands);
++    }
+ 
+     /* If we're faking VRS tier 1, we need to just nop out everything about primitive shading rate. */
+     if (d3d12_device_allow_emulated_vrs_tier_2(device) &&
+diff --git a/libs/vkd3d/nx02.h b/libs/vkd3d/nx02.h
+new file mode 100644
+index 0000000..12eab15
+--- /dev/null
++++ b/libs/vkd3d/nx02.h
+@@ -0,0 +1,292 @@
++/* Included once by command.c. No Vulkan reads, references or queue waits. */
++static uint32_t nx_mode;
++static bool nx_enabled(void)
++{
++    uint32_t mode = vkd3d_atomic_uint32_load_explicit(&nx_mode, vkd3d_memory_order_relaxed);
++    if (!mode)
++    {
++        char value[8];
++        mode = vkd3d_get_env_var("VKD3D_RE9_NX02", value, sizeof(value)) && !strcmp(value, "1") ? 2 : 1;
++        if (!vkd3d_atomic_uint32_compare_exchange(&nx_mode, 0, mode,
++                vkd3d_memory_order_relaxed, vkd3d_memory_order_relaxed) && mode == 2)
++            ERR("NX02v1 active set=2 binding=0 push=8 cpu-only\n");
++    }
++    return mode == 2;
++}
++
++struct nx_event
++{
++    uint64_t serial, hash, va, size, offset, buffer, src;
++    struct d3d12_descriptor_heap *heap;
++    const char *source, *status;
++    unsigned int index, param, pattern;
++    bool skip, indirect, copy;
++};
++
++struct nx_record
++{
++    VkCommandBuffer cb;
++    unsigned int count;
++    bool ready;
++    struct nx_event events[12];
++};
++
++/* Direct mapped. Discard a colliding entry, never substitute another CB. */
++static struct nx_record nx_records[1024];
++static pthread_mutex_t nx_lock = PTHREAD_MUTEX_INITIALIZER;
++static uint64_t nx_serial, nx_submit;
++static unsigned int nx_overflow, nx_samples[2][2], nx_returns, nx_failures;
++
++static struct nx_record *nx_slot(VkCommandBuffer cb)
++{
++    uintptr_t h = (uintptr_t)cb >> 3;
++    return &nx_records[(h ^ (h >> 10) ^ (h >> 20)) & 1023];
++}
++
++static void nx_begin(VkCommandBuffer cb)
++{
++    struct nx_record *r;
++    if (!nx_enabled()) return;
++    pthread_mutex_lock(&nx_lock);
++    r = nx_slot(cb);
++    if (r->cb == cb) r->cb = NULL;
++    pthread_mutex_unlock(&nx_lock);
++}
++
++static void nx_append(VkCommandBuffer cb, struct nx_event e)
++{
++    struct nx_record *r;
++    unsigned int i;
++    pthread_mutex_lock(&nx_lock);
++    r = nx_slot(cb);
++    if (r->cb != cb)
++    {
++        if (r->cb) ++nx_overflow;
++        r->cb = cb;
++        r->count = 0;
++        r->ready = false;
++    }
++    if (r->count == ARRAY_SIZE(r->events))
++    {
++        ++nx_overflow;
++        for (i = 0; i < r->count && r->events[i].hash; ++i) {}
++        if (i == r->count) goto out;
++        --r->count;
++        memmove(&r->events[i], &r->events[i+1], (r->count-i)*sizeof(e));
++    }
++    e.serial = ++nx_serial;
++    r->events[r->count++] = e;
++out:
++    pthread_mutex_unlock(&nx_lock);
++}
++
++static void nx_write(VkCommandBuffer cb, VkBuffer dst, uint64_t off,
++        uint64_t size, uint32_t pattern, VkBuffer src)
++{
++    struct nx_event e = {0};
++    if (!nx_enabled() || !size) return;
++    e.buffer = (uint64_t)dst;
++    e.offset = off;
++    e.size = size;
++    e.pattern = pattern;
++    e.src = (uint64_t)src;
++    e.copy = !!src;
++    nx_append(cb, e);
++}
++
++/* Mirror the two CPU sources used by push constants and the uniform block.
++ * The shader already uses the DWORD as an absolute descriptor array index. */
++static void nx_dispatch(struct d3d12_command_list *list, uint64_t hash, bool skip)
++{
++    const struct vkd3d_pipeline_bindings *b = &list->compute_bindings;
++    const struct d3d12_root_signature *s = b->root_signature;
++    struct nx_event e = {0};
++    unsigned int i;
++    if (hash != UINT64_C(0xd4a17001fc5d0f80) && hash != UINT64_C(0xb677d48c0873c782)) return;
++    e.hash = hash;
++    e.skip = skip;
++    e.indirect = list->predication.fallback_enabled;
++    e.index = e.param = UINT32_MAX;
++    e.source = "unknown";
++    if (s && d3d12_device_uses_descriptor_buffers(list->device) &&
++            !d3d12_device_use_descriptor_heap(list->device) &&
++            !d3d12_device_use_embedded_mutable_descriptors(list->device))
++    {
++        for (i = 0; i < s->parameter_count; i++)
++        {
++            const struct vkd3d_shader_root_parameter *p = &s->parameters[i];
++            if (p->parameter_type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE &&
++                    !(s->descriptor_table_mask_sampler & (UINT64_C(1) << i)) &&
++                    s->descriptor_table_offset + 4 * p->descriptor_table.table_index == 8)
++            {
++                e.source = "table";
++                e.index = b->descriptor_tables[i];
++            }
++            else if (p->parameter_type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS &&
++                    p->constant.constant_index <= 2 && 2 - p->constant.constant_index < p->constant.constant_count)
++            {
++                e.source = "constant";
++                e.index = b->root_constants[2];
++            }
++            else continue;
++            e.param = i;
++            e.heap = list->descriptor_heap.buffers.resource.heap;
++            break;
++        }
++    }
++    nx_append(list->cmd.vk_command_buffer, e);
++}
++
++/* Sample host metadata when ExecuteCommandLists consumes the recorded list,
++ * under the application's D3D12 descriptor lifetime contract. Never read
++ * mapped GPU descriptor contents or dereference a heap on the worker. */
++static const char *nx_resolve(struct d3d12_device *device, struct nx_event *e)
++{
++    const struct vkd3d_unique_resource *a;
++    struct vkd3d_descriptor_metadata_buffer_view view;
++    struct d3d12_desc_split d;
++    const struct vkd3d_bindless_set_info *set;
++    e->buffer = e->va = e->size = e->offset = 0;
++    if (!e->heap || e->heap->device != device) return "no-heap-or-layout";
++    if (e->index >= e->heap->desc.NumDescriptors) return "index-oob";
++    if (device->bindless_state.legacy.set_count <= 2) return "no-set";
++    set = &device->bindless_state.legacy.set_info[2];
++    if (set->binding_index || !(set->flags & VKD3D_BINDLESS_SET_RAW_SSBO) ||
++            !(set->flags & VKD3D_BINDLESS_SET_UAV)) return "layout-mismatch";
++    d = d3d12_desc_decode_va(e->heap->cpu_va.ptr);
++    if (d.heap != e->heap || d.offset || !(d.types[e->index].set_info_mask & 4)) return "unbound";
++    if (!(d.view[e->index].info.flags & VKD3D_DESCRIPTOR_FLAG_BUFFER_VA_RANGE)) return "no-view";
++    view = d.view[e->index].info.buffer;
++    if (!view.va || !view.range) return "empty";
++    if (view.flags & VKD3D_DESCRIPTOR_FLAG_BUFFER_OFFSET) return "aux-offset";
++    e->va = view.va;
++    e->size = view.range;
++    a = vkd3d_va_map_deref(&device->memory_allocator.va_map, view.va);
++    if (!a || !a->vk_buffer || view.va < a->va || view.va - a->va >= a->size) return "unmapped";
++    e->buffer = (uint64_t)a->vk_buffer;
++    e->offset = view.va - a->va;
++    if (e->size > a->size - e->offset) return "outside-allocation";
++    return e->size < 2064 ? "short" : "mapped";
++}
++
++static void nx_execute(struct d3d12_device *device, VkCommandBuffer cb)
++{
++    struct nx_record *r;
++    unsigned int i;
++    if (!nx_enabled()) return;
++    pthread_mutex_lock(&nx_lock);
++    r = nx_slot(cb);
++    if (r->cb == cb)
++    {
++        for (i = 0; i < r->count; ++i)
++            if (r->events[i].hash)
++                r->events[i].status = nx_resolve(device, &r->events[i]);
++        r->ready = true;
++    }
++    pthread_mutex_unlock(&nx_lock);
++}
++
++struct nx_write_record
++{
++    struct nx_event event;
++    uint64_t submit;
++    VkQueue queue;
++    unsigned int batch, pos;
++};
++static struct nx_write_record nx_recent[256];
++static unsigned int nx_cursor, nx_matches;
++static struct nx_write_record nx_last[2];
++static bool nx_failed;
++
++static void nx_timeline(VkSemaphore sem, uint64_t target, VkResult vr)
++{
++    unsigned int i;
++    if (!nx_enabled()) return;
++    pthread_mutex_lock(&nx_lock);
++    if (!nx_failed)
++    {
++        nx_failed = true;
++        ERR("NX02v1 first-wait-error semaphore=%llx target=%llu vr=%d\n",
++                (unsigned long long)sem, (unsigned long long)target, (int)vr);
++        for (i = 0; i < 2; i++)
++        {
++            const struct nx_write_record *w = &nx_last[i];
++            const struct nx_event *e = &w->event;
++            if (!e->hash) continue;
++            ERR("NX02v1 last-observed submit=%llu queue=%p batch=%u pos=%u record=%llu hash=%016llx "
++                "skip=%u index=%u status=%s va=%llx range=%llu buffer=%llx offset=%llu\n",
++                (unsigned long long)w->submit, (void *)w->queue, w->batch, w->pos,
++                (unsigned long long)e->serial, (unsigned long long)e->hash, (unsigned)e->skip,
++                e->index, e->status, (unsigned long long)e->va, (unsigned long long)e->size,
++                (unsigned long long)e->buffer, (unsigned long long)e->offset);
++        }
++    }
++    pthread_mutex_unlock(&nx_lock);
++}
++
++static bool nx_observe(const struct nx_event *e, VkQueue queue, uint64_t seq,
++        unsigned int batch, unsigned int pos, const VkSubmitInfo2 *info)
++{
++    unsigned int k, n;
++    if (!e->hash)
++    {
++        nx_recent[nx_cursor++ % ARRAY_SIZE(nx_recent)] = (struct nx_write_record){*e,seq,queue,batch,pos};
++        return false;
++    }
++    nx_last[e->hash == UINT64_C(0xb677d48c0873c782)] = (struct nx_write_record){*e,seq,queue,batch,pos};
++    n = ++nx_samples[e->hash == UINT64_C(0xb677d48c0873c782)][e->skip];
++    if (n > 8 && (n > 4096 || (n & (n-1)))) return false;
++    ERR("NX02v1 submit=%llu queue=%p batch=%u pos=%u record=%llu hash=%016llx skip=%u fallback=%u "
++        "pc=%s root=%u index=%u status=%s va=%llx range=%llu buffer=%llx offset=%llu evictions=%u signal0=%llx value=%llu\n",
++        (unsigned long long)seq, (void *)queue, batch, pos, (unsigned long long)e->serial,
++        (unsigned long long)e->hash, (unsigned)e->skip, (unsigned)e->indirect, e->source, e->param,
++        e->index, e->status, (unsigned long long)e->va, (unsigned long long)e->size,
++        (unsigned long long)e->buffer, (unsigned long long)e->offset, nx_overflow,
++        info->signalSemaphoreInfoCount ? (unsigned long long)info->pSignalSemaphoreInfos[0].semaphore : 0ull,
++        info->signalSemaphoreInfoCount ? (unsigned long long)info->pSignalSemaphoreInfos[0].value : 0ull);
++    for (k = 0; e->buffer && k < ARRAY_SIZE(nx_recent) && nx_matches < 24; ++k)
++    {
++        const struct nx_write_record *w = &nx_recent[(nx_cursor-1-k) % ARRAY_SIZE(nx_recent)];
++        const struct nx_event *x = &w->event;
++        if (x->buffer != e->buffer || w->queue != queue) continue;
++        if (x->offset <= e->offset ? e->offset - x->offset >= x->size :
++                x->offset - e->offset >= min(e->size, UINT64_C(2064))) continue;
++        ++nx_matches;
++        ERR("NX02v1 prior-candidate target=%llu submit=%llu batch=%u pos=%u record=%llu "
++            "kind=%s offset=%llu bytes=%llu pattern=%08x src=%llx\n",
++            (unsigned long long)e->serial, (unsigned long long)w->submit, w->batch, w->pos,
++            (unsigned long long)x->serial, x->copy ? "copy" : "fill",
++            (unsigned long long)x->offset, (unsigned long long)x->size,
++            x->pattern, (unsigned long long)x->src);
++        break;
++    }
++    return true;
++}
++
++static VkResult nx_queue_submit(PFN_vkQueueSubmit2 call, VkQueue queue, uint32_t count,
++        const VkSubmitInfo2 *infos, VkFence fence)
++{
++    uint64_t seq;
++    unsigned int i, j, k;
++    bool report = false;
++    VkResult vr;
++    if (!nx_enabled()) return call(queue, count, infos, fence);
++    pthread_mutex_lock(&nx_lock);
++    seq = ++nx_submit;
++    for (i = 0; i < count; ++i)
++        for (j = 0; j < infos[i].commandBufferInfoCount; ++j)
++        {
++            VkCommandBuffer cb = infos[i].pCommandBufferInfos[j].commandBuffer;
++            struct nx_record *r = nx_slot(cb);
++            if (r->cb == cb && r->ready)
++                for (k = 0; k < r->count; ++k)
++                    report |= nx_observe(&r->events[k], queue, seq, i, j, &infos[i]);
++        }
++    pthread_mutex_unlock(&nx_lock);
++    vr = call(queue, count, infos, fence);
++    pthread_mutex_lock(&nx_lock);
++    if ((report && nx_returns++ < 68) || (vr != VK_SUCCESS && nx_failures++ < 4))
++        ERR("NX02v1 return submit=%llu vr=%d\n", (unsigned long long)seq, (int)vr);
++    pthread_mutex_unlock(&nx_lock);
++    return vr;
++}
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+index b95ca81..bc694cc 100644
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -23,6 +23,7 @@
+ #include <math.h>
+ 
+ #include "vkd3d_private.h"
++#include "vkd3d_gs01.h"
+ #include "vkd3d_d3dkmt.h"
+ #include "vkd3d_rw_spinlock.h"
+ #include "vkd3d_descriptor_debug.h"
+@@ -9347,7 +9348,12 @@ static HRESULT d3d12_descriptor_heap_create_descriptor_buffer(struct d3d12_descr
+     if (descriptor_heap->desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV &&
+             d3d12_descriptor_heap_require_padding_descriptors(device))
+     {
++        static unsigned int seen;
+         descriptor_count += VKD3D_DESCRIPTOR_DEBUG_NUM_PAD_DESCRIPTORS;
++        if (vkd3d_gs01_re9 && (descriptor_heap->desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
++                && gs01_first(&seen))
++            ERR("GS01.1 descriptor-buffer visible=1 requested=%u after_pad=%llu.\n",
++                    (unsigned)descriptor_heap->desc.NumDescriptors, (unsigned long long)descriptor_count);
+     }
+ 
+     /* For embedded mutable we view descriptors in a sliced sense, so make sure to allocate memory for that
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index 8a552e2..52bdc24 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -24,6 +24,9 @@
+ #include "vkd3d_rw_spinlock.h"
+ #include "vkd3d_timestamp_profiler.h"
+ #include <stdio.h>
++#include "vkd3d_gs01.h"
++#include "umax02.h"
++#include "cull02.h"
+ 
+ /* ID3D12RootSignature */
+ static HRESULT STDMETHODCALLTYPE d3d12_root_signature_QueryInterface(ID3D12RootSignature *iface,
+@@ -2896,7 +2899,10 @@ void d3d12_pipeline_state_dec_ref(struct d3d12_pipeline_state *state)
+         if (d3d12_pipeline_state_is_graphics(state))
+             d3d12_pipeline_state_destroy_graphics(state, device);
+         else if (d3d12_pipeline_state_is_compute(state))
++        {
++            VK_CALL(vkDestroyPipeline(device->vk_device, state->compute.umax_low, NULL));
+             VK_CALL(vkDestroyPipeline(device->vk_device, state->compute.vk_pipeline, NULL));
++        }
+ 
+         VK_CALL(vkDestroyPipelineCache(device->vk_device, state->vk_pso_cache, NULL));
+ 
+@@ -3186,6 +3192,24 @@ static HRESULT vkd3d_setup_shader_stage(struct d3d12_pipeline_state *state, stru
+     stage_desc->pSpecializationInfo = NULL;
+     stage_desc->module = VK_NULL_HANDLE;
+ 
++    if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
++            (spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
++             spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782)))
++    {
++        ERR("RE9-A725 R09: pipeline hash=%016llx flags=%llx workgroup=%u,%u,%u device-wave=%u..%u shader-wave=%u..%u preferred=%u required-stage=%u spirv-size=%llu identifier-size=%u.\n",
++                (unsigned long long)spirv_code->meta.hash,
++                (unsigned long long)spirv_code->meta.flags,
++                spirv_code->meta.cs_workgroup_size[0], spirv_code->meta.cs_workgroup_size[1],
++                spirv_code->meta.cs_workgroup_size[2],
++                device->d3d12_caps.options1.WaveLaneCountMin,
++                device->d3d12_caps.options1.WaveLaneCountMax,
++                spirv_code->meta.cs_wave_size_min, spirv_code->meta.cs_wave_size_max,
++                spirv_code->meta.cs_wave_size_preferred,
++                (unsigned int)d3d12_device_supports_required_subgroup_size_for_stage(device, stage),
++                (unsigned long long)spirv_code->size,
++                identifier_create_info ? identifier_create_info->identifierSize : 0);
++    }
++
+     if (!d3d12_device_validate_shader_meta(device, &spirv_code->meta))
+         return E_INVALIDARG;
+ 
+@@ -3263,6 +3287,28 @@ static HRESULT vkd3d_setup_shader_stage(struct d3d12_pipeline_state *state, stru
+                 override_subgroup_size = true;
+             }
+ 
++            {
++                char mode[8];
++                if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
++                        (spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
++                         spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782)) &&
++                        strstr(device->device_info.properties2.properties.deviceName, "725") &&
++                        vkd3d_get_env_var("VKD3D_RE9_SUBGROUP_MIN", mode, sizeof(mode)) &&
++                        !strcmp(mode, "1"))
++                {
++                    uint32_t candidate = device->d3d12_caps.options1.WaveLaneCountMin;
++                    if (candidate && d3d12_device_supports_required_subgroup_size_for_stage(device, stage) &&
++                            (!spirv_code->meta.cs_wave_size_min || candidate >= spirv_code->meta.cs_wave_size_min) &&
++                            (!spirv_code->meta.cs_wave_size_max || candidate <= spirv_code->meta.cs_wave_size_max))
++                    {
++                        subgroup_size_alignment = candidate;
++                        override_subgroup_size = true;
++                        ERR("RE9-A725 R09: suspect subgroup override=%u.\n", candidate);
++                    }
++                    else
++                        ERR("RE9-A725 R09: subgroup override unavailable; min=%u.\n", candidate);
++                }
++            }
+             required_subgroup_size_info->requiredSubgroupSize = subgroup_size_alignment;
+         }
+ 
+@@ -3284,6 +3330,15 @@ static HRESULT vkd3d_setup_shader_stage(struct d3d12_pipeline_state *state, stru
+         }
+     }
+ 
++    if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
++            (spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
++             spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782)))
++        ERR("RE9-A725 R09: pipeline final hash=%016llx flags=%x override=%u wave=%u.\n",
++                (unsigned long long)spirv_code->meta.hash, (unsigned int)stage_desc->flags,
++                (unsigned int)override_subgroup_size,
++                override_subgroup_size && required_subgroup_size_info ?
++                required_subgroup_size_info->requiredSubgroupSize : 0);
++
+     assert(state->root_signature->heap.mapping_info.pNext == NULL);
+ 
+     if (spirv_code->size)
+@@ -3292,6 +3347,28 @@ static HRESULT vkd3d_setup_shader_stage(struct d3d12_pipeline_state *state, stru
+         return S_OK;
+ }
+ 
++static bool umax02_target(struct d3d12_device *device, uint64_t hash);
++
++/* The packed leaf field is a dword offset with a class flag in bit 31.
++ * DXIL forms bytes with a 32-bit shift. Turnip SSBO offsets can instead
++ * be expressed in dwords. Ask dxil-spirv to preserve ByteAddressBuffer
++ * wrapping before robustness. Never change a shared device extension list. */
++static bool wrap01_strict_addressing(struct vkd3d_shader_compile_arguments *args,
++        enum vkd3d_shader_target_extension *extensions)
++{
++    unsigned int i, n = 0;
++
++    assert(args->target_extension_count <= VKD3D_SHADER_TARGET_EXTENSION_COUNT);
++    for (i = 0; i < args->target_extension_count; i++)
++        if (args->target_extensions[i] != VKD3D_SHADER_TARGET_EXTENSION_ASSUME_SSBO_32BIT_WRAPPING)
++            extensions[n++] = args->target_extensions[i];
++    if (n == args->target_extension_count)
++        return false;
++    args->target_extensions = extensions;
++    args->target_extension_count = n;
++    return true;
++}
++
+ static HRESULT vkd3d_compile_shader_stage(struct d3d12_pipeline_state *state, struct d3d12_device *device,
+         VkShaderStageFlagBits stage, const D3D12_SHADER_BYTECODE *code,
+         struct vkd3d_shader_code *spirv_code, struct vkd3d_shader_code_debug *spirv_code_debug)
+@@ -3299,6 +3376,10 @@ static HRESULT vkd3d_compile_shader_stage(struct d3d12_pipeline_state *state, st
+     struct vkd3d_shader_code dxbc = {code->pShaderBytecode, code->BytecodeLength};
+     struct vkd3d_shader_interface_info shader_interface;
+     struct vkd3d_shader_compile_arguments compile_args;
++    struct vkd3d_shader_quirk_info re9_quirks;
++    enum vkd3d_shader_target_extension wrap_exts[VKD3D_SHADER_TARGET_EXTENSION_COUNT];
++    vkd3d_shader_hash_t wrap_hash = 0;
++    bool wrap_removed = false;
+     vkd3d_shader_hash_t recovered_hash = 0;
+     vkd3d_shader_hash_t compiled_hash = 0;
+     int ret;
+@@ -3318,6 +3399,32 @@ static HRESULT vkd3d_compile_shader_stage(struct d3d12_pipeline_state *state, st
+         shader_interface.flags |= vkd3d_descriptor_debug_get_shader_interface_flags(
+                 device->descriptor_qa_global_info, dxbc.code, dxbc.size);
+         d3d12_pipeline_state_init_compile_arguments(state, device, stage, &compile_args);
++        {
++            char mode[8];
++            vkd3d_shader_hash_t hash = vkd3d_shader_hash(&dxbc);
++
++            if (device->wrap01_strict && stage == VK_SHADER_STAGE_COMPUTE_BIT && umax02_target(device, hash))
++            {
++                wrap_hash = hash;
++                wrap_removed = wrap01_strict_addressing(&compile_args, wrap_exts);
++            }
++
++            if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
++                    (hash == UINT64_C(0xd4a17001fc5d0f80) ||
++                     hash == UINT64_C(0xb677d48c0873c782)) &&
++                    strstr(device->device_info.properties2.properties.deviceName, "725") &&
++                    vkd3d_get_env_var("VKD3D_RE9_TRANSLATOR_QUIRKS", mode, sizeof(mode)) &&
++                    !strcmp(mode, "1"))
++            {
++                re9_quirks = *compile_args.quirks;
++                re9_quirks.global_quirks |= VKD3D_SHADER_QUIRK_CLAMP_WAVE_SIZE_TO_THREAD_GROUP32 |
++                        VKD3D_SHADER_QUIRK_ENABLE_FAIR_SCHEDULING;
++                compile_args.quirks = &re9_quirks;
++                ERR("RE9-A725 R09: explicit translator quirks hash=%016llx mask=%llx.\n",
++                        (unsigned long long)hash, (unsigned long long)re9_quirks.global_quirks);
++            }
++        }
++
+ 
+         if ((ret = vkd3d_shader_compile_dxbc(&dxbc, spirv_code, spirv_code_debug,
+                 0, &shader_interface, &compile_args)) < 0)
+@@ -3327,6 +3434,17 @@ static HRESULT vkd3d_compile_shader_stage(struct d3d12_pipeline_state *state, st
+         }
+         TRACE("Called vkd3d_shader_compile_dxbc.\n");
+ 
++        if (wrap_hash)
++        {
++            static unsigned int seen[7];
++            bool replaced = !!(spirv_code->meta.flags & VKD3D_SHADER_META_FLAG_REPLACED);
++
++            if (gs01_first(&seen[umax02_index(wrap_hash)]))
++                ERR("WRAP01 meshlet=%016llx strict=%u removed=%u override=%u.\n",
++                        (unsigned long long)wrap_hash, (unsigned int)!replaced,
++                        (unsigned int)wrap_removed, (unsigned int)replaced);
++        }
++
+         if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+         {
+             /* At this point we don't need the map anymore. */
+@@ -3483,6 +3601,85 @@ static void vkd3d_report_pipeline_creation_feedback_results(const VkPipelineCrea
+     }
+ }
+ 
++static bool umax02_target(struct d3d12_device *device, uint64_t hash)
++{
++    return vkd3d_umax02 && umax02_known(hash, false) &&
++            strstr(device->device_info.properties2.properties.deviceName, "725") &&
++            d3d12_device_uses_descriptor_buffers(device) && !d3d12_device_use_descriptor_heap(device) &&
++            !device->device_info.device_generated_commands_features.deviceGeneratedCommands &&
++            !device->d3d12_caps.options11.AtomicInt64OnDescriptorHeapResourceSupported;
++}
++
++static bool umax02_pair(struct vkd3d_shader_code *src, struct vkd3d_shader_code *second)
++{
++    struct vkd3d_shader_code pair[2];
++    unsigned int i;
++    uint32_t *mem;
++    if (!src->code || src->size > 262144 || !(src->meta.flags & VKD3D_SHADER_META_FLAG_USES_INT64_ATOMICS))
++        return false;
++    for (i = 0; i < 2; i++)
++    {
++        pair[i] = *src;
++        if (!(mem = vkd3d_malloc(src->size + 512)))
++            goto fail;
++        if (!umax02_lower(src->code, src->size, i != 0, false, mem, &pair[i].size))
++        {
++            vkd3d_free(mem);
++            goto fail;
++        }
++        pair[i].code = mem;
++        /* Recompute the capability from each new module before normal validation. */
++        pair[i].meta.flags &= ~VKD3D_SHADER_META_FLAG_USES_INT64_ATOMICS;
++        vkd3d_shader_extract_feature_meta(&pair[i]);
++        if (pair[i].meta.flags & VKD3D_SHADER_META_FLAG_USES_INT64_ATOMICS)
++        {
++            vkd3d_free(mem);
++            goto fail;
++        }
++    }
++    vkd3d_shader_free_shader_code(src);
++    *src = pair[0];
++    *second = pair[1];
++    return true;
++fail:
++    if (i) vkd3d_shader_free_shader_code(&pair[0]);
++    return false;
++}
++
++/* Only the reviewed single-subgroup pipeline may acquire the local8 marker.
++ * Confirm the actual size override again after normal shader-stage setup. */
++static bool cull02_prepare(struct d3d12_pipeline_state *state, struct d3d12_device *device)
++{
++    struct vkd3d_shader_code *src = &state->compute.code;
++    struct vkd3d_shader_code replacement;
++    uint32_t *mem;
++
++    if (src->meta.hash != CULL02_MAIN_HASH || state->compute.identifier_create_info.identifierSize ||
++            !src->code || src->size != CULL02_SRC_BYTES ||
++            src->meta.cs_workgroup_size[0] != 32 || src->meta.cs_workgroup_size[1] != 1 ||
++            src->meta.cs_workgroup_size[2] != 1 ||
++            !(src->meta.flags & VKD3D_SHADER_META_FLAG_USES_SUBGROUP_OPERATIONS) ||
++            src->meta.cs_wave_size_min > 64 || (src->meta.cs_wave_size_max && src->meta.cs_wave_size_max < 64) ||
++            device->d3d12_caps.options1.WaveLaneCountMin != 64 ||
++            device->d3d12_caps.options1.WaveLaneCountMax <= 64 ||
++            !d3d12_device_supports_required_subgroup_size_for_stage(device, VK_SHADER_STAGE_COMPUTE_BIT))
++        return false;
++
++    if (!(mem = vkd3d_malloc(CULL02_DST_BYTES)))
++        return false;
++    if (!cull02_lower(src->code, src->size, mem, CULL02_DST_BYTES))
++    {
++        vkd3d_free(mem);
++        return false;
++    }
++    replacement = *src;
++    replacement.code = mem;
++    replacement.size = CULL02_DST_BYTES;
++    vkd3d_shader_free_shader_code(src);
++    *src = replacement;
++    return true;
++}
++
+ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+         struct d3d12_device *device,
+         const D3D12_SHADER_BYTECODE *code)
+@@ -3493,6 +3690,7 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+     struct vkd3d_shader_code_debug *spirv_code_debug;
+     struct vkd3d_queue_timeline_trace_cookie cookie;
+     VkPipelineCreationFeedbackEXT feedbacks[1];
++    struct vkd3d_shader_code low = {0};
+     VkComputePipelineCreateInfo pipeline_info;
+     VkPipelineCreateFlags2CreateInfo flags2;
+     struct vkd3d_shader_spec_info spec_info;
+@@ -3504,6 +3702,7 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+ 
+     vk_cache = state->vk_pso_cache;
+     spirv_code = &state->compute.code;
++    state->compute.cull02_local = false;
+ 
+     if (VKD3D_CONFIG_FLAG_IS_SET(DEBUG_UTILS))
+         spirv_code_debug = &state->compute.code_debug;
+@@ -3516,6 +3715,30 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+     memset(&pipeline_info, 0, sizeof(pipeline_info));
+     pipeline_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+ 
++    {
++        char mode[8];
++        if (code && code->pShaderBytecode && code->BytecodeLength &&
++                vkd3d_get_env_var("VKD3D_RE9_FRESH_SHADER", mode, sizeof(mode)) &&
++                !strcmp(mode, "1"))
++        {
++            struct vkd3d_shader_code dxbc = {code->pShaderBytecode, code->BytecodeLength};
++            vkd3d_shader_hash_t hash = vkd3d_shader_hash(&dxbc);
++            if (hash == UINT64_C(0xd4a17001fc5d0f80) ||
++                    hash == UINT64_C(0xb677d48c0873c782) ||
++                    spirv_code->meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
++                    spirv_code->meta.hash == UINT64_C(0xb677d48c0873c782))
++            {
++                ERR("RE9-A725 R09: fresh compile dxil=%016llx cached=%016llx identifier=%u.\n",
++                        (unsigned long long)hash, (unsigned long long)spirv_code->meta.hash,
++                        state->compute.identifier_create_info.identifierSize);
++                state->compute.identifier_create_info.identifierSize = 0;
++                vkd3d_shader_free_shader_code(spirv_code);
++                memset(spirv_code, 0, sizeof(*spirv_code));
++                vk_cache = VK_NULL_HANDLE;
++            }
++        }
++    }
++
+     if (state->compute.identifier_create_info.identifierSize == 0)
+     {
+         if (FAILED(hr = vkd3d_compile_shader_stage(state, device,
+@@ -3523,12 +3746,37 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+             return hr;
+     }
+ 
++    if (device->cull02_local && spirv_code->meta.hash == CULL02_MAIN_HASH)
++        state->compute.cull02_local = cull02_prepare(state, device);
++
++    if (umax02_target(device, spirv_code->meta.hash) && !umax02_pair(spirv_code, &low))
++    {
++        static unsigned int warned;
++        if (gs01_first(&warned))
++            ERR("UMAX02.1 unsupported SPIR-V %016llx, retaining validation.\n", (unsigned long long)spirv_code->meta.hash);
++    }
+     if (FAILED(hr = vkd3d_setup_shader_stage(state, device,
+             &pipeline_info.stage, VK_SHADER_STAGE_COMPUTE_BIT,
+             &required_subgroup_size_info,
+             &state->compute.identifier_create_info,
+             spirv_code)))
++    {
++        vkd3d_shader_free_shader_code(&low);
+         return hr;
++    }
++
++    if (device->cull02_local && spirv_code->meta.hash == CULL02_MAIN_HASH)
++    {
++        static unsigned int seen[2];
++        state->compute.cull02_local = state->compute.cull02_local &&
++                pipeline_info.stage.module != VK_NULL_HANDLE &&
++                pipeline_info.stage.pNext == &required_subgroup_size_info &&
++                required_subgroup_size_info.requiredSubgroupSize == 64;
++        if (gs01_first(&seen[state->compute.cull02_local ? 1 : 0]))
++            ERR("CULL02 b677d48c0873c782 local_owner=%u bytes=%llu identifier=%u.\n",
++                    (unsigned int)state->compute.cull02_local, (unsigned long long)spirv_code->size,
++                    state->compute.identifier_create_info.identifierSize);
++    }
+ 
+     if (pipeline_info.stage.module != VK_NULL_HANDLE &&
+             device->device_info.shader_module_identifier_features.shaderModuleIdentifier)
+@@ -3617,6 +3865,7 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+     /* Fallback. */
+     if (vr == VK_PIPELINE_COMPILE_REQUIRED)
+     {
++        state->compute.cull02_local = false;
+         flags2.flags &= ~VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+ 
+         if (FAILED(hr = vkd3d_compile_shader_stage(state, device,
+@@ -3649,6 +3898,29 @@ static HRESULT vkd3d_create_compute_pipeline(struct d3d12_pipeline_state *state,
+ 
+     TRACE("Called vkCreateComputePipelines.\n");
+     VK_CALL(vkDestroyShaderModule(device->vk_device, pipeline_info.stage.module, NULL));
++    if (low.code)
++    {
++        static unsigned int logged[8];
++        if (vr == VK_SUCCESS)
++        {
++            if (SUCCEEDED(hr = vkd3d_setup_shader_stage(state, device, &pipeline_info.stage,
++                    VK_SHADER_STAGE_COMPUTE_BIT, &required_subgroup_size_info, NULL, &low)))
++            {
++                vr = VK_CALL(vkCreateComputePipelines(device->vk_device, vk_cache,
++                        1, &pipeline_info, NULL, &state->compute.umax_low));
++                VK_CALL(vkDestroyShaderModule(device->vk_device, pipeline_info.stage.module, NULL));
++            }
++        }
++        vkd3d_shader_free_shader_code(&low);
++        if (vr != VK_SUCCESS || FAILED(hr))
++        {
++            VK_CALL(vkDestroyPipeline(device->vk_device, state->compute.vk_pipeline, NULL));
++            VK_CALL(vkDestroyPipeline(device->vk_device, state->compute.umax_low, NULL));
++            return FAILED(hr) ? hr : (vr < 0 ? hresult_from_vk_result(vr) : E_FAIL);
++        }
++        if (gs01_first(&logged[umax02_index(spirv_code->meta.hash)]))
++            ERR("UMAX02.1 pair=%016llx validation=pass db=1.\n", (unsigned long long)spirv_code->meta.hash);
++    }
+     if (vr < 0)
+     {
+         ERR("Failed to create Vulkan compute pipeline, hr %#x.\n", (int)hr);
+@@ -3669,6 +3941,7 @@ static HRESULT d3d12_pipeline_state_init_compute(struct d3d12_pipeline_state *st
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+     struct vkd3d_shader_interface_info shader_interface;
++    vkd3d_shader_hash_t hash = 0;
+     HRESULT hr;
+ 
+     state->pipeline_type = VKD3D_PIPELINE_TYPE_COMPUTE;
+@@ -3677,9 +3950,15 @@ static HRESULT d3d12_pipeline_state_init_compute(struct d3d12_pipeline_state *st
+     shader_interface.flags |= vkd3d_descriptor_debug_get_shader_interface_flags(
+             device->descriptor_qa_global_info, desc->cs.pShaderBytecode, desc->cs.BytecodeLength);
+ 
+-    vkd3d_load_spirv_from_cached_state(device, cached_pso,
+-            VK_SHADER_STAGE_COMPUTE_BIT, &state->compute.code,
+-            &state->compute.identifier_create_info);
++    /* A single cached stage cannot represent both UMAX halves. In local8,
++     * retranslate only b677: an opaque identifier cannot attest its scheduler.
++     * Vulkan may still reuse its pipeline cache for the resulting module. */
++    if ((vkd3d_umax02 || device->cull02_local) && desc->cs.pShaderBytecode)
++        hash = vkd3d_shader_hash(&(struct vkd3d_shader_code){desc->cs.pShaderBytecode, desc->cs.BytecodeLength});
++    if (!umax02_target(device, hash) && !(device->cull02_local && hash == CULL02_MAIN_HASH))
++        vkd3d_load_spirv_from_cached_state(device, cached_pso,
++                VK_SHADER_STAGE_COMPUTE_BIT, &state->compute.code,
++                &state->compute.identifier_create_info);
+ 
+     hr = vkd3d_create_compute_pipeline(state, device, &desc->cs);
+ 
+@@ -3691,6 +3970,7 @@ static HRESULT d3d12_pipeline_state_init_compute(struct d3d12_pipeline_state *st
+ 
+     if (FAILED(hr = vkd3d_private_store_init(&state->private_store)))
+     {
++        VK_CALL(vkDestroyPipeline(device->vk_device, state->compute.umax_low, NULL));
+         VK_CALL(vkDestroyPipeline(device->vk_device, state->compute.vk_pipeline, NULL));
+         return hr;
+     }
+diff --git a/libs/vkd3d/umax02.h b/libs/vkd3d/umax02.h
+new file mode 100644
+index 0000000..b651709
+--- /dev/null
++++ b/libs/vkd3d/umax02.h
+@@ -0,0 +1,174 @@
++/* Only for the reviewed RE9 reduction kernels. Not general Atomic64.
++ * Immutable inputs, deterministic replay, no read of the destination during
++ * a dispatch. The CPU records a storage dependency between the two variants.
++ * Preserve the descriptor, stride, index, scope and all other instructions. */
++#include "../../khronos/SPIRV-Headers/include/spirv/unified1/spirv.h"
++
++#include "umax02_targets.h"
++
++static bool umax02_lower(const uint32_t *src, size_t bytes, bool low, bool pixel,
++        uint32_t *out, size_t *written)
++{
++    const uint32_t *a = NULL, *ptr = NULL, *arr = NULL, *p, *cap = NULL;
++    uint32_t u = 0, wide = 0, boolean = 0, uptr = 0, zero = 0, one = 0;
++    uint32_t local_ptr = 0, local[3], stores = 0, checked = 0;
++    uint32_t next, pair, lo, hi, shift, ones, high, value, old, cond, operand, tmp;
++    bool stride = false, scope = false, relaxed = false, entry = false, defs = false, dec = false;
++    size_t words = bytes / 4, i, n, j;
++    uint32_t *d = out;
++
++    if (bytes % 4 || words < 6 || words > 65536 || src[0] != SpvMagicNumber || src[3] > 65536)
++        return false;
++    next = src[3];
++    for (i = 5; i < words; i += n)
++    {
++        p = src + i;
++        n = *p >> 16;
++        if (!n || n > words - i) return false;
++        if ((*p & 65535) >= SpvOpAtomicLoad && (*p & 65535) <= SpvOpAtomicXor)
++        {
++            if (a || (*p & 65535) != SpvOpAtomicUMax || n != 7) return false;
++            a = p;
++        }
++        switch (*p & 65535)
++        {
++            case SpvOpEntryPoint:
++                if (entry || n < 4 || p[1] != (pixel ? SpvExecutionModelFragment : SpvExecutionModelGLCompute))
++                    return false;
++                entry = true;
++                break;
++            case SpvOpCapability:
++                if (n == 2 && p[1] == SpvCapabilityInt64Atomics) cap = p;
++                break;
++            case SpvOpTypeInt:
++                if (n == 4 && !p[3] && p[2] == 32) u = p[1];
++                if (n == 4 && !p[3] && p[2] == 64) wide = p[1];
++                break;
++            case SpvOpTypeBool: if (n == 2) boolean = p[1]; break;
++            case SpvOpStore:
++                if (pixel || stores >= 3 || n < 3) return false;
++                local[stores++] = p[1];
++                break;
++            case SpvOpTypePointer:
++                if (n == 4 && p[2] == SpvStorageClassWorkgroup) local_ptr = p[1];
++                if (n == 4 && p[2] == SpvStorageClassStorageBuffer && p[3] == u) uptr = p[1];
++                break;
++            case SpvOpTypeRuntimeArray:
++                if (n == 3 && wide && p[2] == wide)
++                {
++                    if (arr || !u) return false;
++                    arr = p;
++                }
++                break;
++            case SpvOpConstant:
++                if (n == 4 && p[1] == u && !p[3]) zero = p[2];
++                if (n == 4 && p[1] == u && p[3] == 1) one = p[2];
++                break;
++            case SpvOpImageWrite: case SpvOpCopyMemory: case SpvOpCopyMemorySized:
++            case SpvOpAtomicFlagTestAndSet: case SpvOpAtomicFlagClear: return false;
++        }
++    }
++    if (!entry || !a || !arr || !cap || !wide || !u || !zero || !one || a[1] != wide)
++        return false;
++    for (i = 5; i < words; i += n)
++    {
++        p = src + i;
++        n = *p >> 16;
++        if ((*p & 65535) == SpvOpDecorate && n == 4 && p[1] == arr[1]
++                && p[2] == SpvDecorationArrayStride && p[3] == 8) stride = true;
++        if ((*p & 65535) == SpvOpConstant && n == 4 && p[1] == u)
++        {
++            if (p[2] == a[4] && (p[3] == 1 || p[3] == 5)) scope = true;
++            if (p[2] == a[5] && !p[3]) relaxed = true;
++        }
++        if ((*p & 65535) == SpvOpAccessChain && n >= 5 && n <= 12 && p[2] == a[3]) ptr = p;
++        /* The reviewed compute shaders only store into workgroup scratch. */
++        if ((*p & 65535) == SpvOpAccessChain && n >= 5 && local_ptr && p[1] == local_ptr)
++            for (j = 0; j < stores; j++)
++                if (local[j] == p[2]) checked |= 1u << j;
++        /* Conservative even for literal collisions. No use of the old value. */
++        if (p != a)
++            for (j = 1; j < n; j++)
++                if (p[j] == a[2]) return false;
++    }
++    if (checked != (1u << stores) - 1) return false;
++    if (!ptr || ptr >= a || !stride || !scope || !relaxed) return false;
++    for (i = 5; i < words; i += n)
++    {
++        p = src + i;
++        n = *p >> 16;
++        if (p != ptr && p != a)
++            for (j = 1; j < n; j++)
++                if (p[j] == a[3]) return false;
++    }
++    pair = next++; lo = next++; hi = next++; shift = next++; ones = next++;
++    high = next++; value = next++; old = next++; cond = next++; operand = next++; tmp = next++;
++    memcpy(d, src, 20); d += 5;
++#define UOP(op, ...) do { const uint32_t args[] = {__VA_ARGS__}; \
++    *d++ = ((1 + sizeof(args)/4) << 16) | SpvOp##op; \
++    memcpy(d, args, sizeof(args)); d += sizeof(args)/4; } while (0)
++    for (i = 5; i < words; i += n)
++    {
++        p = src + i;
++        n = *p >> 16;
++        if (p == cap) continue;
++        if (!dec && (*p & 65535) == SpvOpDecorate)
++        {
++            UOP(MemberDecorate, pair, 0, SpvDecorationOffset, 0);
++            UOP(MemberDecorate, pair, 1, SpvDecorationOffset, 4);
++            dec = true;
++        }
++        if (p == arr)
++        {
++            UOP(TypeStruct, pair, u, u);
++            UOP(TypeRuntimeArray, arr[1], pair);
++            continue;
++        }
++        if (!defs && (*p & 65535) == SpvOpFunction)
++        {
++            if (!boolean) { boolean = next++; UOP(TypeBool, boolean); }
++            if (!uptr) { uptr = next++; UOP(TypePointer, uptr, SpvStorageClassStorageBuffer, u); }
++            UOP(Constant, u, shift, 32);
++            UOP(Constant, u, ones, UINT32_MAX);
++            defs = true;
++        }
++        if (p == ptr)
++        {
++            for (j = 0; j < 2; j++)
++            {
++                *d++ = *p + 65536;
++                *d++ = uptr;
++                *d++ = j ? hi : lo;
++                memcpy(d, p + 3, (n - 3)*4); d += n - 3;
++                *d++ = j ? one : zero;
++            }
++            continue;
++        }
++        if (p == a)
++        {
++            UOP(ShiftRightLogical, wide, tmp, a[6], shift);
++            UOP(UConvert, u, high, tmp);
++            if (low)
++            {
++                UOP(AtomicLoad, u, old, hi, a[4], a[5]);
++                UOP(IEqual, boolean, cond, old, high);
++                UOP(UConvert, u, value, a[6]);
++                UOP(Select, u, operand, cond, value, zero);
++                UOP(AtomicUMax, u, a[2], lo, a[4], a[5], operand);
++            }
++            else
++            {
++                UOP(AtomicUMax, u, old, hi, a[4], a[5], high);
++                UOP(ULessThan, boolean, cond, old, high);
++                UOP(Select, u, operand, cond, zero, ones);
++                UOP(AtomicAnd, u, a[2], lo, a[4], a[5], operand);
++            }
++            continue;
++        }
++        memcpy(d, p, n*4); d += n;
++    }
++#undef UOP
++    out[3] = next;
++    *written = (d - out)*4;
++    return defs && dec;
++}
+diff --git a/libs/vkd3d/umax02_targets.h b/libs/vkd3d/umax02_targets.h
+new file mode 100644
+index 0000000..072a349
+--- /dev/null
++++ b/libs/vkd3d/umax02_targets.h
+@@ -0,0 +1,19 @@
++/* Ordered by the frequency of PSO rejection in UMAX01. */
++static inline unsigned umax02_index(uint64_t h)
++{
++    static const uint64_t targets[] = {
++        UINT64_C(0x07e43d096e42a457), UINT64_C(0x2da56519650e5bc6),
++        UINT64_C(0x714a4b300eafeae8), UINT64_C(0x0ba12036091e60e2),
++        UINT64_C(0x1cdc3417fdb87b17), UINT64_C(0x75815e8c51168802),
++        UINT64_C(0x86b7ac3c3ba8ff47),
++    };
++    unsigned i;
++    for (i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i)
++        if (targets[i] == h) return i;
++    return 7;
++}
++
++static inline bool umax02_known(uint64_t h, bool pixel)
++{
++    return pixel ? h == UINT64_C(0xa6abd6924b9550dc) : umax02_index(h) < 7;
++}
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 058cad1..a6a4d2a 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -2399,6 +2399,8 @@ struct d3d12_compute_pipeline_state
+     struct vkd3d_shader_code_debug code_debug;
+     VkShaderModuleIdentifierEXT identifier;
+     VkPipelineShaderStageModuleIdentifierCreateInfoEXT identifier_create_info;
++    VkPipeline umax_low;
++    bool cull02_local; /* only set on the exact transformed b677 pipeline */
+ };
+ 
+ /* To be able to load a pipeline from cache, this information must match exactly,
+@@ -3353,6 +3355,7 @@ struct d3d12_command_list_sequence
+     struct d3d12_command_list_iteration iterations[VKD3D_MAX_COMMAND_LIST_SEQUENCES];
+     unsigned int iteration_count;
+     unsigned int active_non_inline_running_queries;
++    uint8_t cull01_work;
+     bool observes_indirect_argument_barrier;
+     bool has_post_indirect_barrier_work;
+ 
+@@ -3835,6 +3838,7 @@ struct d3d12_command_queue_submission_execute
+     struct vkd3d_queue_timeline_trace_cookie timeline_cookie;
+ 
+     bool debug_capture;
++    uint8_t cull01_work;
+ };
+ 
+ struct d3d12_command_queue_submission_bind_sparse
+@@ -5878,6 +5882,8 @@ int vkd3d_nv_shader_init(struct d3d12_device *device);
+ void vkd3d_nv_shader_cleanup(struct d3d12_device *device);
+ struct vkd3d_nv_shader_extn d3d12_device_get_nv_shader_extn(struct d3d12_device *device);
+ 
++#define CULL01_INCOMPATIBLE_BATCH (~0u)
++
+ struct d3d12_device
+ {
+     d3d12_device_iface ID3D12Device_iface;
+@@ -5971,6 +5977,10 @@ struct d3d12_device
+     struct vkd3d_timestamp_profiler *timestamp_profiler;
+ #endif
+     uint64_t shader_interface_key;
++    unsigned int cull01_batch;
++    bool cull01_skip_shadow;
++    bool cull02_local;
++    bool wrap01_strict;
+     uint32_t device_has_dgc_templates;
+ 
+     struct vkd3d_device_swapchain_info swapchain_info;

@@ -1,11 +1,17 @@
 # RE-VKD3D-A725
 Experimental VKD3D-Proton for Adreno 725 and Resident Evil Requiem on Android.
 
-## Branch experimental CULL02
+## Branch experimental WRAP01
+
+**[WCP WRAP01](artifacts/RE9-VKD3D-WRAP01.wcp)** · [Teste e retorno](wrap01/README.md) · [Contexto e validações](wrap01/CONTEXTO.md) · [SHA-256](wrap01/SHA256SUMS)
+
+Corrige, por opção, o cálculo do endereço de geometria de sete shaders compute. Mantém o CULL02 e o EXP21 original. Não é confirmação de estabilidade na Adreno 725.
+
+## Histórico: CULL02
 
 **[WCP CULL02](artifacts/RE9-VKD3D-CULL02.wcp)** · [Perfil local8 e retorno à referência](cull02/README.md) · [Contexto, KGSL e testes](cull02/CONTEXTO.md) · [SHA-256](cull02/SHA256SUMS)
 
-A variante local8 mantém o EXP21, a UMAX02.1 e os lotes de oito grupos. No shader principal reconhecido, cada grupo termina os blocos que assumiu sem esperar indefinidamente pelos demais. Candidata para o POCO F5, ainda sem validação física ou confirmação de FULL RENDER.
+A variante local8 mantém o EXP21, a UMAX02.1 e os lotes de oito grupos. No shader principal reconhecido, cada grupo termina os blocos que assumiu sem esperar indefinidamente pelos demais. No POCO F5, passou do menu. Com o EXP21 e IR3_SHADER_DEBUG=fullsync, o usuário relatou a primeira gameplay com cenário completo, seguida de congelamento.
 
 ## Histórico: CULL01.1
 

@@ -1,0 +1,163 @@
+diff --git a/libs/d3d12/main.c b/libs/d3d12/main.c
+index 1cbbc53..06de55a 100644
+--- a/libs/d3d12/main.c
++++ b/libs/d3d12/main.c
+@@ -147,7 +147,7 @@ static void load_d3d12core_once(void)
+     }
+ #endif
+ 
+-    ERR("CULL02 wrapper build=10601 bits=%u core_location=%s.\n",
++    ERR("WRAP01 wrapper build=10701 bits=%u core_location=%s.\n",
+             (unsigned int)(sizeof(void *) * 8), ret ? cull011_core_location() : "not-found");
+ 
+     if (!ret)
+diff --git a/libs/d3d12core/main.c b/libs/d3d12core/main.c
+index 3ee4447..68b6983 100644
+--- a/libs/d3d12core/main.c
++++ b/libs/d3d12core/main.c
+@@ -1349,7 +1349,7 @@ HRESULT WINAPI DLLEXPORT D3D12GetInterface(REFCLSID rcslid, REFIID iid, void **d
+ {
+     static uint32_t seen;
+     if (!vkd3d_atomic_uint32_exchange_explicit(&seen, 1, vkd3d_memory_order_relaxed))
+-        ERR("CULL02 core build=10601 bits=%u.\n", (unsigned int)(sizeof(void *) * 8));
++        ERR("WRAP01 core build=10701 bits=%u.\n", (unsigned int)(sizeof(void *) * 8));
+     return d3d12core_D3D12GetInterface(rcslid, iid, debug);
+ }
+ 
+diff --git a/libs/vkd3d/cache.c b/libs/vkd3d/cache.c
+index 0805374..68abb0a 100644
+--- a/libs/vkd3d/cache.c
++++ b/libs/vkd3d/cache.c
+@@ -3281,7 +3281,8 @@ HRESULT vkd3d_pipeline_library_init_disk_cache(struct vkd3d_pipeline_library_dis
+     if (device->cull01_batch && device->cull01_batch != CULL01_INCOMPATIBLE_BATCH)
+     {
+         char suffix[32];
+-        int len = snprintf(suffix, sizeof(suffix), device->cull02_local ?
++        int len = snprintf(suffix, sizeof(suffix), device->wrap01_strict ?
++                ".wrap01-meshlet-v1-%u" : device->cull02_local ?
+                 ".cull02-local-v1-%u" : ".cull011-v2-%u", device->cull01_batch);
+ 
+         /* If there is no room for the full isolated name and temporary suffix,
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index e7e7e92..c081f3e 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -10473,6 +10473,7 @@ static unsigned int cull01_worker_batch(struct d3d12_device *device)
+     char mode[16];
+ 
+     device->cull02_local = false;
++    device->wrap01_strict = false;
+     if (!vkd3d_gs01_re9)
+         return 0;
+ 
+@@ -10522,7 +10523,13 @@ static unsigned int cull01_worker_batch(struct d3d12_device *device)
+     {
+         if (!strcmp(main_skip, "1") && !strcmp(shadow_skip, "1"))
+         {
++            char wrap[16];
++
+             device->cull02_local = !strcmp(mode, "local8");
++            device->wrap01_strict = device->cull02_local &&
++                    cull011_option("VKD3D_RE9_STRICT_MESHLET", wrap, sizeof(wrap)) && !strcmp(wrap, "1");
++            if (device->cull02_local)
++                ERR("WRAP01 strict_meshlet=%u local8=1.\n", (unsigned int)device->wrap01_strict);
+             return batch;
+         }
+         ERR("CULL02 %s requires both legacy skips set to 1: both cullers skipped.\n", mode);
+@@ -10636,7 +10643,8 @@ static void vkd3d_compute_shader_interface_key(struct d3d12_device *device)
+         device->cull01_batch = cull01_worker_batch(device);
+         if (device->cull01_batch && device->cull01_batch != CULL01_INCOMPATIBLE_BATCH)
+         {
+-            key = hash_fnv1_iterate_string(key, device->cull02_local ?
++            key = hash_fnv1_iterate_string(key, device->wrap01_strict ?
++                    "RE9-WRAP01-strict-meshlet-v1" : device->cull02_local ?
+                     "RE9-CULL02-local-owner-v1" : "RE9-CULL01.1-serial-worker-batch-v2");
+             key = hash_fnv1_iterate_u32(key, device->cull01_batch);
+             ERR("CULL02 enabled workers=%u key=%016llx local=%u.\n",
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index 4676533..52bdc24 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -3347,6 +3347,28 @@ static HRESULT vkd3d_setup_shader_stage(struct d3d12_pipeline_state *state, stru
+         return S_OK;
+ }
+ 
++static bool umax02_target(struct d3d12_device *device, uint64_t hash);
++
++/* The packed leaf field is a dword offset with a class flag in bit 31.
++ * DXIL forms bytes with a 32-bit shift. Turnip SSBO offsets can instead
++ * be expressed in dwords. Ask dxil-spirv to preserve ByteAddressBuffer
++ * wrapping before robustness. Never change a shared device extension list. */
++static bool wrap01_strict_addressing(struct vkd3d_shader_compile_arguments *args,
++        enum vkd3d_shader_target_extension *extensions)
++{
++    unsigned int i, n = 0;
++
++    assert(args->target_extension_count <= VKD3D_SHADER_TARGET_EXTENSION_COUNT);
++    for (i = 0; i < args->target_extension_count; i++)
++        if (args->target_extensions[i] != VKD3D_SHADER_TARGET_EXTENSION_ASSUME_SSBO_32BIT_WRAPPING)
++            extensions[n++] = args->target_extensions[i];
++    if (n == args->target_extension_count)
++        return false;
++    args->target_extensions = extensions;
++    args->target_extension_count = n;
++    return true;
++}
++
+ static HRESULT vkd3d_compile_shader_stage(struct d3d12_pipeline_state *state, struct d3d12_device *device,
+         VkShaderStageFlagBits stage, const D3D12_SHADER_BYTECODE *code,
+         struct vkd3d_shader_code *spirv_code, struct vkd3d_shader_code_debug *spirv_code_debug)
+@@ -3355,6 +3377,9 @@ static HRESULT vkd3d_compile_shader_stage(struct d3d12_pipeline_state *state, st
+     struct vkd3d_shader_interface_info shader_interface;
+     struct vkd3d_shader_compile_arguments compile_args;
+     struct vkd3d_shader_quirk_info re9_quirks;
++    enum vkd3d_shader_target_extension wrap_exts[VKD3D_SHADER_TARGET_EXTENSION_COUNT];
++    vkd3d_shader_hash_t wrap_hash = 0;
++    bool wrap_removed = false;
+     vkd3d_shader_hash_t recovered_hash = 0;
+     vkd3d_shader_hash_t compiled_hash = 0;
+     int ret;
+@@ -3377,6 +3402,13 @@ static HRESULT vkd3d_compile_shader_stage(struct d3d12_pipeline_state *state, st
+         {
+             char mode[8];
+             vkd3d_shader_hash_t hash = vkd3d_shader_hash(&dxbc);
++
++            if (device->wrap01_strict && stage == VK_SHADER_STAGE_COMPUTE_BIT && umax02_target(device, hash))
++            {
++                wrap_hash = hash;
++                wrap_removed = wrap01_strict_addressing(&compile_args, wrap_exts);
++            }
++
+             if (stage == VK_SHADER_STAGE_COMPUTE_BIT &&
+                     (hash == UINT64_C(0xd4a17001fc5d0f80) ||
+                      hash == UINT64_C(0xb677d48c0873c782)) &&
+@@ -3402,6 +3434,17 @@ static HRESULT vkd3d_compile_shader_stage(struct d3d12_pipeline_state *state, st
+         }
+         TRACE("Called vkd3d_shader_compile_dxbc.\n");
+ 
++        if (wrap_hash)
++        {
++            static unsigned int seen[7];
++            bool replaced = !!(spirv_code->meta.flags & VKD3D_SHADER_META_FLAG_REPLACED);
++
++            if (gs01_first(&seen[umax02_index(wrap_hash)]))
++                ERR("WRAP01 meshlet=%016llx strict=%u removed=%u override=%u.\n",
++                        (unsigned long long)wrap_hash, (unsigned int)!replaced,
++                        (unsigned int)wrap_removed, (unsigned int)replaced);
++        }
++
+         if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+         {
+             /* At this point we don't need the map anymore. */
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 93aef2a..a6a4d2a 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -5980,6 +5980,7 @@ struct d3d12_device
+     unsigned int cull01_batch;
+     bool cull01_skip_shadow;
+     bool cull02_local;
++    bool wrap01_strict;
+     uint32_t device_has_dgc_templates;
+ 
+     struct vkd3d_device_swapchain_info swapchain_info;

@@ -1,0 +1,7 @@
+# Native offline DXIL → SPIR-V miter
+
+Run `bash miter.sh /path/to/wrap01-src /path/to/private/capture-directory /path/to/private/output`. Requires the existing prepared native archives in the specified checkout, CC/C++, and SPIRV-Tools. Requires private input captures and a Vulkan 1.3 device (Lavapipe works) with Khronos validation. The original captures and the derived binaries/disassembly must stay private and not enter version control.
+
+Each captured binding map is parsed verbatim; the inferred root table count (12), scalar-block-layout target extension, and subgroup parameters reproduce all seven held compute modules byte-for-byte after SPIR-V ID compaction. The CLI starts both modes with VKD3D_SHADER_TARGET_EXTENSION_ASSUME_SSBO_32BIT_WRAPPING; in `strict` mode the exact production filter from state.c removes it. The miter asserts the held-module match, the strict helper call census, Vulkan SPIR-V validation, and both UMAX replays in both modes. The strict module pairs are also created as compute pipelines. This is not a recorded gameplay dispatch.
+
+The known packed-record field feeding consumer 07e4's first raw load is %89 in the strict module; %147 = ByteAddressMask(%89,4) supplies the index to %148. Consumer 2da5 uses %140 → %194 → %195. For stride 4 this helper masks to 30 address bits before implicit stride multiplication. The record's original flag is preserved for ordinary arithmetic and branch uses.

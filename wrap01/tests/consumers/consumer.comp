@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+#version 450
+layout(local_size_x=16) in;
+
+struct Result {
+   uint object_id, packed, dx_window0, dx_window1, wide0_upper, wide1_upper;
+   uint signed0_upper, signed1_upper, strict_ok, raw_ok, strict_header, raw_header;
+};
+
+layout(set=0, binding=0, std430) buffer Fixture {
+   uvec2 culled[12];
+   uint remap[12];
+   Result output_record[12];
+} data;
+layout(set=0, binding=1, std430) readonly buffer Geometry { uint word[]; } geo;
+
+bool complete_header(uint start) {
+   // Two 16-byte loads from windows 0 and 1 must fit the geometry descriptor.
+   return geo.word.length() >= 8 && start <= uint(geo.word.length() - 8);
+}
+
+uint header_signature(uint win0,uint win1) {
+   uint word = 2166136261u;
+   for (uint i=0u;i<4u;i++)
+      word = (word ^ geo.word[win0+i]) * 16777619u;
+   for (uint i=0u;i<4u;i++)
+      word = (word ^ geo.word[win1+i]) * 16777619u;
+   return word;
+}
+
+void main() {
+   uint lane = gl_GlobalInvocationID.x;
+   if (lane >= 12u) return;
+   uvec2 record = data.culled[data.remap[lane]];
+   uint packed = record.y;
+   // The two original DXIL byte addresses are shl32(index, 2),
+   // then add32(base, 16). Mask only the index used for addressing.
+   uint byte0 = packed << 2;
+   uint byte1 = byte0 + 16u;
+   uint dx0 = byte0 >> 2;
+   uint dx1 = byte1 >> 2;
+   // Exact mathematical ((uint64)index * 4 + delta), split into halves.
+   // Also model signed AccessChain indices by sign-extending bit 31.
+   // No shaderInt64, no large allocation, and no unguarded OOB load.
+   uint upper0 = packed >> 30;
+   uint upper1 = upper0 + uint(byte1 < byte0);
+   uint sign_adjust = (packed >> 31) * 4u;
+   uint signed0_upper = upper0 - sign_adjust;
+   uint signed1_upper = upper1 - sign_adjust;
+   bool strict_ok = complete_header(dx0) && dx1 == dx0 + 4u;
+   bool raw_ok = complete_header(packed);
+   uint strict_header = 0u;
+   uint raw_header = 0u;
+   if (strict_ok) strict_header = header_signature(dx0, dx1);
+   if (raw_ok) raw_header = header_signature(packed, packed + 4u);
+   data.output_record[lane] = Result(record.x, packed, dx0, dx1, upper0, upper1,
+                                    signed0_upper, signed1_upper, uint(strict_ok), uint(raw_ok), strict_header, raw_header);
+}
