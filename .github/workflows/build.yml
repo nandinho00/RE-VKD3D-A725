@@ -22,6 +22,8 @@ jobs:
           python3 ../tools/apply_r01.py
           python3 ../nx02/apply.py
           git add -N libs/vkd3d/nx02.h
+          git apply ../gs01/GS01.patch
+          git add -N include/private/vkd3d_gs01.h
       - name: Build DLLs
         run: |
           cd upstream
@@ -32,16 +34,16 @@ jobs:
       - name: Package WCP
         run: |
           python3 tools/package.py
-          tar --zstd -cf RE9-VKD3D-NX02v1.wcp -C package profile.json system32 syswow64
-          tar -tf RE9-VKD3D-NX02v1.wcp
-          git -C upstream diff > NX02v1-source.patch
-          mkdir licenses
+          tar --zstd -cf RE9-VKD3D-GS01.wcp -C package profile.json system32 syswow64
+          tar -tf RE9-VKD3D-GS01.wcp
+          git -C upstream diff > GS01-source.patch
+          mkdir -p licenses
           find upstream -maxdepth 1 -type f \( -iname '*license*' -o -iname 'copying*' \) -exec cp {} licenses/ \;
       - uses: actions/upload-artifact@v4
         with:
-          name: RE9-VKD3D-NX02v1
+          name: RE9-VKD3D-GS01
           path: |
-            RE9-VKD3D-NX02v1.wcp
-            NX02v1-source.patch
+            RE9-VKD3D-GS01.wcp
+            GS01-source.patch
             licenses/
           if-no-files-found: error
