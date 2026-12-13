@@ -1,0 +1,19 @@
+# HUGGO-BASE01 | VKD3D-Proton
+Data: 2026-12-13. Controle upstream sem os deltas de WRAP01, CULL02, UMAX02.1 ou do observador G0. Artefatos antigos e branches anteriores ficam intactos.
+
+## Base e comparação
+- [91320c71a02fcd8852d427c73c8e7cd2351cdb14](https://github.com/HansKristian-Work/vkd3d-proton/commit/91320c71a02fcd8852d427c73c8e7cd2351cdb14), identificado no perfil e no marcador interno dos dois cores do pacote G0. Submódulo dxil-spirv 7ce4a2d2aae92fd4a078c10a59178bafa0668af0. Os DLLs recebidos são x64 e x86 PE, não o próprio upstream byte a byte.
+- G0 declara VKD3D_RE9_GATE=1 apenas para observação. Examinado no x64: referências a re9_g0_active/sequence ficam em init de config, CheckFeatureSupport, criação de device e validação de metadata; as mensagens cobrem caps (incluindo OPTIONS9/11), consultas e uso de AtomicInt64. Não há os marcadores conhecidos RE9-WRAP01, CULL01/CULL02 e UMAX02.1. Isto delimita o observado, não demonstra inexistência de qualquer alteração além do observador.
+- [Banco upstream](https://github.com/HansKristian-Work/vkd3d-proton/blob/91320c71a02fcd8852d427c73c8e7cd2351cdb14/libs/vkd3d/vkd3d_proton_app_workarounds.json): re9.exe e executáveis com prefixo PRAGMATA recebem CLAMP_WAVE_SIZE_TO_THREAD_GROUP32 e ENABLE_FAIR_SCHEDULING nos entrypoints PersistentClusterCulling e PersistentShadowClusterCulling. O clamp é uma restrição condicionada aos tamanhos suportados, não prova de execução física em wave32 na A725. A segunda opção emite indicação de workgroups concorrentes no SPIR-V; o driver decide a política de execução. Não muda preempção KGSL, não implementa atomics e não cria uma barreira Vulkan.
+- Em 91320c71, OPTIONS11 depende do suporte anunciado a shaderBufferInt64Atomics e alinhamento dos storage buffers. Não forçar flags para esta base subir. Anunciar o recurso genericamente exige mais do que os oito UMax capturados.
+- Fonte upstream normalmente assume wrapping de SSBO antes do bounds check, salvo gates específicos. Verificar com backend a2307d8 + MR a entrada marcada 0x80000005 e o byte offset esperado 20, comparando o caminho limpo com controle. A falha que motivou WRAP01 não é invalidada pelo fato de o par novo renderizar. Não importar WRAP01 sem falha reproduzida na base nova.
+- Sem logs sincronizados do par Huggo, os dois segundos extras não separam o efeito do driver e do VKD3D e não identificam causa do congelamento. Depois da auditoria de atomics, validar saídas reais, geometria, argumentos indiretos e transição ao consumidor; abordar o estado legado combinado de ExecuteIndirect apenas se for encontrado neste caminho. Nenhuma mudança de kernel, zRAM, watchdog ou preempção.
+
+## Reproduzir o controle
+`bash prepare.sh /caminho/novo` faz checkout pinado upstream e submódulos recursivos. `bash build.sh /caminho/novo` compila DLLs Windows x64/x86, com Meson, Ninja, MinGW-w64 e widl. Não instalar como correção: o controle depende de suporte Atomic64 real no driver. O pacote G0 do autor não foi republicado.
+
+Para reproduzir exatamente G0, solicitar o commit ou diff completo contra 91320c71 (inclusive GATE e qualquer outro delta), SHAs dos submódulos se divergirem, versões das ferramentas/flags e script do WCP. Permite isolar o observador do restante; a arquitetura alvo não depende dele.
+
+### Verificações deste checkpoint
+- Quatro DLLs locais compilaram a partir da árvore 91320c71 com os gitlinks pinados; confirmados PE32+/x64 e PE32/x86 e a interface de exportação de cada par. O arquivo de versão recebeu o fallback do commit porque o build local usou um git archive; não alterou lógica. Sem pacote funcional publicado ou execução de RE9.
+- Confirmação adicional no banco: PRAGMATA já recebe ASSUMES_STRICT_BYTE_ADDRESS_WRAP; re9.exe não recebe. Não extrapolar cobertura nem comportamento de geometria de um jogo para o outro.

@@ -1,2 +1,5 @@
-# RE-VKD3D-A725
-Experimental VKD3D-Proton for Adreno 725 and Resident Evil Requiem on Android.
+# HUGGO-BASE01
+
+Controle reproduzível da base pública. Não inclui a emulação local do Huggo e não é uma atualização para instalar no aparelho.
+
+[Proveniência, instruções de build, validação e próximos passos](CONTEXTO.md)
