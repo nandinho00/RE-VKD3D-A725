@@ -1,0 +1,9 @@
+#version 460
+layout(local_size_x=1) in;
+layout(set=0,binding=0,std430) buffer Data { uint words[]; } b;
+void main()
+{
+    b.words[1] = b.words[0] % 29u;
+    b.words[2] = 1u + b.words[0] % 2u;
+    b.words[3] = 1u;
+}

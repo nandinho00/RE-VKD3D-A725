@@ -1,0 +1,308 @@
+diff --git a/libs/vkd3d/cache.c b/libs/vkd3d/cache.c
+index ef15f70..52a6c61 100644
+--- a/libs/vkd3d/cache.c
++++ b/libs/vkd3d/cache.c
+@@ -3278,6 +3278,21 @@ HRESULT vkd3d_pipeline_library_init_disk_cache(struct vkd3d_pipeline_library_dis
+         vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), vkd3d_umax02 ? ".umax021-v2-" : ".gs011-");
+         vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), vkd3d_gs011_mode);
+     }
++    if (device->cull01_batch && device->cull01_batch != CULL01_INCOMPATIBLE_BATCH)
++    {
++        char suffix[32];
++        int len = snprintf(suffix, sizeof(suffix), ".cull01-v1-%u", device->cull01_batch);
++
++        /* If there is no room for the full isolated name and temporary suffix,
++         * leave disk caching disabled instead of truncating to a shared path. */
++        if (len < 0 || (size_t)len >= sizeof(suffix) ||
++                strlen(cache->read_path) + len + sizeof(".cache.write") > sizeof(cache->read_path))
++        {
++            WARN("CULL01 shader cache path too long; disk cache disabled.\n");
++            return S_OK;
++        }
++        vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), suffix);
++    }
+     vkd3d_strlcat(cache->read_path, sizeof(cache->read_path), ".cache");
+ 
+ #ifdef _WIN32
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index 9145be1..39ac13b 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -20,6 +20,7 @@
+ #define VKD3D_DBG_CHANNEL VKD3D_DBG_CHANNEL_API
+ 
+ #include "vkd3d_private.h"
++#include "vkd3d_gs01.h"
+ #include "vkd3d_d3dkmt.h"
+ #include "vkd3d_swapchain_factory.h"
+ #include "vkd3d_descriptor_debug.h"
+@@ -467,14 +468,44 @@ struct vkd3d_waiting_fence_submission_info
+ {
+     struct d3d12_command_allocator **command_allocators;
+     size_t num_command_allocators;
++    uint8_t cull01_work;
+ };
+ 
++_Static_assert(sizeof(struct vkd3d_waiting_fence_submission_info) <=
++        sizeof(((struct vkd3d_fence_wait_info *)0)->userdata), "submission userdata too small");
++
++enum cull01_work_bits
++{
++    CULL01_MAIN = 1,
++    CULL01_INDIRECT_07E4 = 2,
++    CULL01_INDIRECT_2DA5 = 4,
++};
++
++/* A successful existing timeline wait retires the submission. It does not
++ * prove nonzero GPU indirect dimensions, coverage or correct buffer contents.
++ * The bitset is copied by value: no secondary CB handle table or extra waits. */
++static void cull01_note_retirement(unsigned int work, bool complete)
++{
++    static unsigned int logged[3];
++    static const char *const tags[] = {"b677d48c0873c782", "07e43d096e42a457", "2da56519650e5bc6"};
++    unsigned int i;
++
++    if (!complete)
++        return;
++    for (i = 0; i < ARRAY_SIZE(tags); i++)
++        if ((work & (1u << i)) && gs01_first(&logged[i]))
++            ERR("CULL01 retired submission hash=%s indirect=%u.\n", tags[i], !!i);
++}
++
+ static void vkd3d_waiting_fence_release_submission(struct vkd3d_fence_worker *worker,
+         void *userdata, bool complete)
+ {
+     struct vkd3d_waiting_fence_submission_info *info = userdata;
+     size_t i;
+ 
++    if (info->cull01_work)
++        cull01_note_retirement(info->cull01_work, complete);
++
+     for (i = 0; i < info->num_command_allocators; i++)
+         d3d12_command_allocator_dec_ref(info->command_allocators[i]);
+ 
+@@ -9435,6 +9466,36 @@ static void umax02_dispatch(struct d3d12_command_list *list, VkBuffer indirect,
+         ERR("UMAX02.1 recorded=%016llx indirect=%u phases=2.\n", (unsigned long long)cs->code.meta.hash, !!indirect);
+ }
+ 
++static void cull01_dispatch_workers(struct d3d12_command_list *list, unsigned int batch)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    static unsigned int logged[129];
++    VkMemoryBarrier2 memory = {0};
++    VkDependencyInfo dependency = {0};
++    unsigned int base;
++
++    /* A new batch shares the prior batch's queue, counters and UAV outputs. Keep
++     * bindings unchanged. The app's original dependencies cover later commands.
++     * No resource ranges are guessed: the shader accesses bindless UAVs. */
++    memory.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
++    memory.srcStageMask = memory.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
++    memory.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
++    memory.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
++    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
++    dependency.memoryBarrierCount = 1;
++    dependency.pMemoryBarriers = &memory;
++
++    for (base = 0; base < 256; base += batch)
++    {
++        if (base)
++            VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dependency));
++        VK_CALL(vkCmdDispatch(list->cmd.vk_command_buffer, batch, 1, 1));
++    }
++
++    if (gs01_first(&logged[batch]))
++        ERR("CULL01 recorded hash=b677d48c0873c782 workers=%u batches=%u total=256.\n", batch, 256 / batch);
++}
++
+ static void STDMETHODCALLTYPE d3d12_command_list_Dispatch(d3d12_command_list_iface *iface,
+         UINT x, UINT y, UINT z)
+ {
+@@ -9442,6 +9503,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_Dispatch(d3d12_command_list_ifa
+     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+     struct vkd3d_scratch_allocation scratch;
+     const VkPhysicalDeviceLimits *limits;
++    unsigned int cull01_batch = 0;
+ 
+     TRACE("iface %p, x %u, y %u, z %u.\n", iface, x, y, z);
+ 
+@@ -9514,10 +9576,33 @@ static void STDMETHODCALLTYPE d3d12_command_list_Dispatch(d3d12_command_list_ifa
+     if (list->state->compute.code.meta.hash == UINT64_C(0xd4a17001fc5d0f80) ||
+             list->state->compute.code.meta.hash == UINT64_C(0xb677d48c0873c782))
+     {
++        static unsigned int warned;
++        const bool shadow = list->state->compute.code.meta.hash == UINT64_C(0xd4a17001fc5d0f80);
++        const char *key = shadow ? "VKD3D_RE9_SKIP_SUSPECT" : "VKD3D_RE9_SKIP_SUSPECT2";
++        const unsigned int batch = list->device->cull01_batch;
+         char mode[8];
+-        const char *key = list->state->compute.code.meta.hash == UINT64_C(0xd4a17001fc5d0f80) ?
+-                "VKD3D_RE9_SKIP_SUSPECT" : "VKD3D_RE9_SKIP_SUSPECT2";
+-        bool skip = vkd3d_get_env_var(key, mode, sizeof(mode)) && !strcmp(mode, "1");
++        const bool have_mode = vkd3d_get_env_var(key, mode, sizeof(mode));
++        bool skip = have_mode && !strcmp(mode, "1");
++
++        if (batch && shadow)
++            skip = !have_mode || strcmp(mode, "0");
++        else if (batch && !skip)
++        {
++            /* Never fall through to the original large dispatch in active mode.
++             * Unreviewed dimensions, predicate modes and bundles are not split. */
++            if (batch == CULL01_INCOMPATIBLE_BATCH || x != 256 || y != 1 || z != 1 ||
++                    (list->type != D3D12_COMMAND_LIST_TYPE_DIRECT && list->type != D3D12_COMMAND_LIST_TYPE_COMPUTE) ||
++                    list->is_inside_render_pass || list->predication.va || list->predication.fallback_enabled ||
++                    list->predication.enabled_on_command_buffer || list->predication.current_enabled ||
++                    list->state->compute.umax_low)
++            {
++                skip = true;
++                if (gs01_first(&warned))
++                    ERR("CULL01 rejected unsupported main dispatch %u %u %u, skipping.\n", x, y, z);
++            }
++            else
++                cull01_batch = batch;
++        }
+         if (nx_enabled())
+             nx_dispatch(list, list->state->compute.code.meta.hash, skip);
+         else
+@@ -9526,7 +9611,13 @@ static void STDMETHODCALLTYPE d3d12_command_list_Dispatch(d3d12_command_list_ifa
+             return;
+     }
+ 
+-    if (!list->predication.fallback_enabled)
++    if (cull01_batch)
++    {
++        list->cmd.estimated_cost += (256 / cull01_batch - 1) * VKD3D_COMMAND_COST_HIGH;
++        cull01_dispatch_workers(list, cull01_batch);
++        list->cmd.cull01_work |= CULL01_MAIN;
++    }
++    else if (!list->predication.fallback_enabled)
+         umax02_dispatch(list, VK_NULL_HANDLE, 0, x, y, z);
+     else
+         umax02_dispatch(list, scratch.buffer, scratch.offset, 0, 0, 0);
+@@ -19149,6 +19240,14 @@ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_l
+             for (i = 0; i < max_command_count; i++)
+             {
+                 umax02_dispatch(list, scratch.buffer, scratch.offset, 0, 0, 0);
++                if (!i && list->device->cull01_batch && list->device->cull01_batch != CULL01_INCOMPATIBLE_BATCH &&
++                        list->state->compute.umax_low)
++                {
++                    if (list->state->compute.code.meta.hash == UINT64_C(0x07e43d096e42a457))
++                        list->cmd.cull01_work |= CULL01_INDIRECT_07E4;
++                    else if (list->state->compute.code.meta.hash == UINT64_C(0x2da56519650e5bc6))
++                        list->cmd.cull01_work |= CULL01_INDIRECT_2DA5;
++                }
+                 VKD3D_BREADCRUMB_AUX32(i);
+                 VKD3D_BREADCRUMB_COMMAND(EXECUTE_INDIRECT_UNROLL_COMPUTE);
+                 scratch.offset += unrolled_stride;
+@@ -24241,6 +24340,7 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
+         vkd3d_timestamp_profiler_submit_command_list(command_queue->device->timestamp_profiler, cmd_list);
+ #endif
+ 
++        sub.execute.cull01_work |= cmd_list->cmd.cull01_work;
+         if (cmd_list->cmd.vk_query_reset_commands)
+             num_command_buffers++;
+         if (cmd_list->cmd.vk_cleanup_commands)
+@@ -26093,6 +26193,7 @@ static void d3d12_command_queue_execute(struct d3d12_command_queue *command_queu
+                 &vkd3d_waiting_fence_release_submission, sizeof(*submission_info));
+         submission_info->command_allocators = exec->command_allocators;
+         submission_info->num_command_allocators = exec->num_command_allocators;
++        submission_info->cull01_work = exec->cull01_work;
+ 
+         if (FAILED(hr = vkd3d_enqueue_timeline_semaphore(&command_queue->fence_worker, &fence_info, &exec->timeline_cookie)))
+         {
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 23e93ce..2316c39 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -10433,6 +10433,40 @@ static void vkd3d_init_shader_extensions(struct d3d12_device *device)
+     }
+ }
+ 
++/* Select once per device, so the recorder and cache identity cannot disagree. */
++static unsigned int cull01_worker_batch(const struct d3d12_device *device)
++{
++    static const char *const modes[] = {"1", "2", "4", "8", "16", "32", "64", "128"};
++    char mode[VKD3D_PATH_MAX] = {0};
++    unsigned int i;
++
++    if (!vkd3d_gs01_re9 || !vkd3d_get_env_var("VKD3D_RE9_CULL01_BATCH", mode, sizeof(mode)) ||
++            !strcmp(mode, "0"))
++        return 0;
++
++    if (!vkd3d_umax02 || strcmp(vkd3d_gs011_mode, "000") ||
++            !d3d12_device_uses_descriptor_buffers(device) || d3d12_device_use_descriptor_heap(device) ||
++            d3d12_device_use_embedded_mutable_descriptors(device) ||
++            device->device_info.vulkan_1_2_properties.driverID != VK_DRIVER_ID_MESA_TURNIP ||
++            !strstr(device->device_info.properties2.properties.deviceName, "Adreno (TM) 725"))
++    {
++        ERR("CULL01 incompatible device=%s driverID=%u umax=%u profile=%s db=%u heap=%u embedded=%u; "
++                "main culling stays skipped.\n", device->device_info.properties2.properties.deviceName,
++                (unsigned int)device->device_info.vulkan_1_2_properties.driverID, (unsigned int)vkd3d_umax02,
++                vkd3d_gs011_mode, (unsigned int)d3d12_device_uses_descriptor_buffers(device),
++                (unsigned int)d3d12_device_use_descriptor_heap(device),
++                (unsigned int)d3d12_device_use_embedded_mutable_descriptors(device));
++        return CULL01_INCOMPATIBLE_BATCH;
++    }
++
++    for (i = 0; i < ARRAY_SIZE(modes); ++i)
++        if (!strcmp(mode, modes[i]))
++            return 1u << i;
++
++    ERR("CULL01 invalid VKD3D_RE9_CULL01_BATCH; main culling stays skipped.\n");
++    return CULL01_INCOMPATIBLE_BATCH;
++}
++
+ static void vkd3d_compute_shader_interface_key(struct d3d12_device *device)
+ {
+     /* This key needs to hold all state which could potentially affect shader compilation.
+@@ -10528,6 +10562,14 @@ static void vkd3d_compute_shader_interface_key(struct d3d12_device *device)
+         static unsigned int seen;
+         key = hash_fnv1_iterate_string(key, vkd3d_umax02 ? "RE9-UMAX02.1-replay-v2" : "RE9-GS01.1-v1");
+         key = hash_fnv1_iterate_string(key, vkd3d_gs011_mode);
++        device->cull01_batch = cull01_worker_batch(device);
++        if (device->cull01_batch && device->cull01_batch != CULL01_INCOMPATIBLE_BATCH)
++        {
++            key = hash_fnv1_iterate_string(key, "RE9-CULL01-serial-worker-batch-v1");
++            key = hash_fnv1_iterate_u32(key, device->cull01_batch);
++            ERR("CULL01 enabled workers=%u key=%016llx.\n",
++                    device->cull01_batch, (unsigned long long)key);
++        }
+         if (gs01_first(&seen))
+             ERR("GS01.1 device=%s global=0x%llX heap=%u db=%u embedded=%u pad_required=%u key=%016llx.\n",
+                     device->device_info.properties2.properties.deviceName,
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 009da53..e67a79c 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -3354,6 +3354,7 @@ struct d3d12_command_list_sequence
+     struct d3d12_command_list_iteration iterations[VKD3D_MAX_COMMAND_LIST_SEQUENCES];
+     unsigned int iteration_count;
+     unsigned int active_non_inline_running_queries;
++    uint8_t cull01_work;
+     bool observes_indirect_argument_barrier;
+     bool has_post_indirect_barrier_work;
+ 
+@@ -3836,6 +3837,7 @@ struct d3d12_command_queue_submission_execute
+     struct vkd3d_queue_timeline_trace_cookie timeline_cookie;
+ 
+     bool debug_capture;
++    uint8_t cull01_work;
+ };
+ 
+ struct d3d12_command_queue_submission_bind_sparse
+@@ -5879,6 +5881,8 @@ int vkd3d_nv_shader_init(struct d3d12_device *device);
+ void vkd3d_nv_shader_cleanup(struct d3d12_device *device);
+ struct vkd3d_nv_shader_extn d3d12_device_get_nv_shader_extn(struct d3d12_device *device);
+ 
++#define CULL01_INCOMPATIBLE_BATCH (~0u)
++
+ struct d3d12_device
+ {
+     d3d12_device_iface ID3D12Device_iface;
+@@ -5972,6 +5976,7 @@ struct d3d12_device
+     struct vkd3d_timestamp_profiler *timestamp_profiler;
+ #endif
+     uint64_t shader_interface_key;
++    unsigned int cull01_batch;
+     uint32_t device_has_dgc_templates;
+ 
+     struct vkd3d_device_swapchain_info swapchain_info;

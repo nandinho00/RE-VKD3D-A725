@@ -1,0 +1,16 @@
+#version 460
+#extension GL_EXT_shader_atomic_int64 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) buffer Data {
+    uint args_and_seed[8];
+    uint64_t value[];
+} b;
+void main()
+{
+    uint width = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    uint i = gl_GlobalInvocationID.x + width * gl_GlobalInvocationID.y;
+    uint hi = (i * 13u + b.args_and_seed[0]) % 17u;
+    uint lo = (4096u - i) * 7919u ^ b.args_and_seed[5];
+    atomicMax(b.value[i % 61u], uint64_t(hi) << 32 | uint64_t(lo));
+}
