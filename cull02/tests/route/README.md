@@ -1,0 +1,11 @@
+# Native CULL02 route regression
+
+Configure Meson/ninja, WIDL, Lavapipe ICD and Khronos validation layer. Run:
+
+`bash cull02/tests/route/setup.sh upstream cull02`
+
+For the original CULL01 use `bash cull02/tests/route/setup.sh /path/to/old/upstream cull01`. Tests only write under their own temporary working directory and never execute the game or process a game shader. The test forks a disposable VKD3D source copy, builds native COM tests, and hardlinks the binary as `re9.exe` so the actual GS01.1 app match is exercised. Instrumentation maps one synthetic DXBC hash to main/shadow route ID before production compiler/cache handling, and treats the synthetic test as if it passed the A725/DB hardware predicates only inside the production batch selector. Device initialization and real Vulkan pipeline/queue use unchanged Lavapipe capabilities. The test logs dimensions and masks adjacent to the original Vulkan calls and executes those calls. The synthetic shader (32 threads per group) atomically increments a root UAV. The real command list is closed/submitted via VKD3D; readback (which waits on the queue) must be 8192 or 0 depending on route. The actual retirement callback is checked separately, in addition to Vulkan validation logs.
+
+This verifies branch selection and exact recorded/retired work through COM and native Vulkan, not portability of the game shader itself, the physical FD725 gate, shader correctness on Adreno, or recovered game rendering. In the original CULL01 the unguarded indirect main-culling call is deliberately demonstrated using its known nonzero readback. In CULL01.1 the corresponding API path must be rejected.
+
+CULL02 cases are run with version `cull02` and use `local8` with both safety skips set to 1. The same synthetic b677 hash is tested both with and without the test-only recognizer success marker. The recognized positive dispatches 32×8 and retires with the exact expected output. Otherwise no work must escape, including malformed selector strings, incompatible safety skips, predicates, dimensions, shadow commands, and indirect ExecuteIndirect. Cached PSO recreation is exercised both with and without a recognized marker. The recognizer fixture does not assert that any private game module matches the production recognizer; that must be tested separately.

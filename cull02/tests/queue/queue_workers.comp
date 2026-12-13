@@ -1,0 +1,36 @@
+#version 460
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+layout(local_size_x=32) in;
+layout(set=0,binding=0,std430) buffer Data { uint slots[512]; uint cursors[4]; uint results[256]; uint checks[256]; uint args[4]; uint cookie; uint output_count; uint salt; } b;
+const int Q = gl_ScopeQueueFamily, B = 0, R = gl_SemanticsRelaxed;
+shared uint tick;
+shared uint task;
+void main() {
+    if(gl_LocalInvocationID.x == 0) {
+        tick=atomicAdd(b.cursors[2],1u,Q,B,R);
+        uint original=((tick*37u)^b.salt)|1u;
+        // The entire slot payload is contained in its 32-bit CAS word.
+        task=atomicCompSwap(b.slots[tick],original,0u,Q,B,R,B,R);
+        atomicAdd(b.cursors[0],0xffffffffu,Q,B,R);
+        // Re-publish a derived task in the other half of the persistent ring.
+        uint payload = task ^ 0x14cfe2f0u;
+        atomicCompSwap(b.slots[256u+tick],0u,payload,Q,B,R,B,R);
+        atomicAdd(b.cursors[3],1u,Q,B,R);
+    }
+    barrier();
+    uint lane=gl_LocalInvocationID.x;
+    atomicAdd(b.results[tick],task+lane,Q,B,R);
+    if(lane==0) {
+        uint width=gl_NumWorkGroups.x;
+        // Check data from strictly earlier dispatch, never another workgroup of
+        // the current dispatch. The production dependency must publish it.
+        if (tick>=width) {
+            uint p=tick-width;
+            uint t=((p*37u)^b.salt)|1u;
+            uint prev=atomicLoad(b.slots[p+256u],Q,B,R);
+            uint sum=atomicLoad(b.results[p],Q,B,R);
+            b.checks[tick] = prev==(t^0x14cfe2f0u) && sum==32u*t+496u ? 1u:2u;
+        }
+    }
+}

@@ -1,0 +1,22 @@
+#version 460
+#pragma use_vulkan_memory_model
+layout(local_size_x=32) in;
+layout(set=0,binding=0,std430) buffer Data { uint slots[512]; uint cursors[4]; uint results[256]; uint checks[256]; uint args[4]; uint cookie; uint output_count; uint salt; } b;
+shared uint nonzero[32];
+void main() {
+    uint i=gl_LocalInvocationID.x, dirty=0;
+    for(uint j=i;j<512u;j+=32u) {
+        if(b.slots[j]!=0u) ++dirty;
+        b.slots[j] = (j<256u) ? ((j*37u)^b.salt)|1u : 0;
+    }
+    nonzero[i]=dirty;
+    for(uint j=i;j<256u;j+=32u) { b.results[j]=0; b.checks[j]=0; }
+    barrier();
+    if (i == 0) {
+        dirty=b.cursors[0]|b.cursors[1]|b.cursors[2]|b.cursors[3];
+        for(uint k=0;k<32u;k++) dirty|=nonzero[k];
+        b.cursors[0]=256u; b.cursors[1]=dirty; b.cursors[2]=0u; b.cursors[3]=256u;
+        b.args[0]=0u; b.args[1]=1u; b.args[2]=1u; b.args[3]=0x0badfeedu;
+        b.cookie=0u; b.output_count=0u;
+    }
+}

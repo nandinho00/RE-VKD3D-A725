@@ -1,0 +1,9 @@
+#version 460
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+layout(local_size_x=32) in;
+layout(set=0,binding=0,std430) buffer Data { uint slots[512]; uint cursors[4]; uint results[256]; uint checks[256]; uint args[4]; uint cookie; uint output_count; uint salt; } b;
+void main() {
+    uint t=gl_GlobalInvocationID.x;
+    atomicAdd(b.cookie,1u + (b.results[t] & 255u),gl_ScopeQueueFamily,gl_StorageSemanticsBuffer,gl_SemanticsRelaxed);
+}
