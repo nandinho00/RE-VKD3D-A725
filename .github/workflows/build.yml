@@ -25,6 +25,8 @@ jobs:
           git apply ../gs01/GS01.patch
           git add -N include/private/vkd3d_gs01.h
           git apply ../gs011/GS01.1.patch
+          git apply ../umax02/UMAX02.patch
+          git add -N libs/vkd3d/umax02.h
       - name: Build DLLs
         run: |
           cd upstream
@@ -35,16 +37,16 @@ jobs:
       - name: Package WCP
         run: |
           python3 tools/package.py
-          tar --zstd -cf RE9-VKD3D-GS01.1.wcp -C package profile.json system32 syswow64
-          tar -tf RE9-VKD3D-GS01.1.wcp
-          git -C upstream diff > GS01.1-source.patch
+          tar --zstd -cf RE9-VKD3D-UMAX02.wcp -C package profile.json system32 syswow64
+          tar -tf RE9-VKD3D-UMAX02.wcp
+          git -C upstream diff > UMAX02-source.patch
           mkdir -p licenses
           find upstream -maxdepth 1 -type f \( -iname '*license*' -o -iname 'copying*' \) -exec cp {} licenses/ \;
       - uses: actions/upload-artifact@v4
         with:
-          name: RE9-VKD3D-GS01.1
+          name: RE9-VKD3D-UMAX02
           path: |
-            RE9-VKD3D-GS01.1.wcp
-            GS01.1-source.patch
+            RE9-VKD3D-UMAX02.wcp
+            UMAX02-source.patch
             licenses/
           if-no-files-found: error
